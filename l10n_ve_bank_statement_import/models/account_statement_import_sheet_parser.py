@@ -1,5 +1,6 @@
 import logging
 import re
+from datetime import datetime
 from html.parser import HTMLParser
 
 from odoo import _, api, models
@@ -29,6 +30,13 @@ _BALANCE_MARKER_TEXTS = {
     "sf",
 }
 _US_AMOUNT_RE = re.compile(r"^-?\d{1,3}(?:,\d{3})*\.\d{2}$|^-?\d+\.\d{2}$")
+
+# TXT de movimientos del BNC en formato posicional (ancho fijo, 229 caracteres):
+# tipo de registro (1) + fecha ddmmyyyy (8) + documento (18) + código de
+# operación (6) + descripción (130) + cargo (17) + abono (17) + saldo (17) +
+# referencia (15).
+_BNC_MOVIMIENTOS_LINE_LEN = 229
+_BNC_MOVIMIENTOS_LINE_RE = re.compile(r"^1\d{8}\d{18}[A-Z0-9 ]{6}")
 
 
 class _HtmlTableParser(HTMLParser):
@@ -188,6 +196,67 @@ class AccountStatementImportSheetParser(models.TransientModel):
         rows = self._read_bdv_comprobante_rows(data_file, mapping)
         return self._parse_lines_from_rows(mapping, rows, currency_code)
 
+    def _read_bnc_movimientos_text(self, data_file):
+        try:
+            return data_file.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return data_file.decode("latin-1")
+
+    def _is_bnc_movimientos(self, data_file):
+        """Detecta el TXT de movimientos del BNC en formato posicional."""
+        if data_file[:2] == b"PK":
+            return False
+        text = self._read_bnc_movimientos_text(data_file)
+        lines = [line for line in text.splitlines() if line.strip()]
+        if not lines:
+            return False
+        parsed = [
+            line
+            for line in lines
+            if len(line) == _BNC_MOVIMIENTOS_LINE_LEN
+            and _BNC_MOVIMIENTOS_LINE_RE.match(line)
+        ]
+        return bool(parsed) and len(parsed) >= len(lines) - 3
+
+    def _bnc_movimientos_amount(self, value):
+        value = value.strip().replace(".", "").replace(",", ".")
+        if value in ("", "-", "+"):
+            return 0.0
+        try:
+            return float(value)
+        except ValueError:
+            return 0.0
+
+    def _parse_lines_bnc_movimientos(self, data_file, currency_code):
+        text = self._read_bnc_movimientos_text(data_file)
+        lines = []
+        for raw_line in text.splitlines():
+            if len(raw_line) != _BNC_MOVIMIENTOS_LINE_LEN:
+                continue
+            if not _BNC_MOVIMIENTOS_LINE_RE.match(raw_line):
+                continue
+            try:
+                timestamp = datetime.strptime(raw_line[1:9], "%d%m%Y")
+            except ValueError:
+                continue
+            charges = self._bnc_movimientos_amount(raw_line[163:180])
+            deposits = self._bnc_movimientos_amount(raw_line[180:197])
+            line = {
+                "timestamp": timestamp,
+                "amount": charges + deposits,
+                "currency": currency_code,
+                "original_amount": 0.0,
+                "original_currency": None,
+                "balance": self._bnc_movimientos_amount(raw_line[197:214]),
+                "description": " ".join(raw_line[33:163].split()),
+                "reference": raw_line[214:229].strip(),
+                "transaction_id": raw_line[9:33].strip(),
+            }
+            lines.append(line)
+        # El TXT del BNC trae los movimientos del más reciente al más antiguo.
+        lines.reverse()
+        return lines
+
     @api.model
     def parse_header(self, csv_or_xlsx, mapping):
         if (
@@ -230,6 +299,13 @@ class AccountStatementImportSheetParser(models.TransientModel):
         return workbook, workbook.active
 
     def _parse_lines(self, mapping, data_file, currency_code):
+        if self._is_bnc_movimientos(data_file):
+            try:
+                return self._parse_lines_bnc_movimientos(data_file, currency_code)
+            except Exception as error:
+                _logger.warning(
+                    "No se pudo leer el TXT posicional del BNC: %s", error
+                )
         if self._is_html_table(data_file):
             try:
                 return self._parse_lines_html(mapping, data_file, currency_code)

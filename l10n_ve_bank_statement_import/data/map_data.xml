@@ -189,6 +189,29 @@
         <field name="skip_empty_lines">True</field>
     </record>
     <record
+        id="banco_bnc_posicional_statement_map"
+        model="account.statement.import.sheet.mapping"
+    >
+        <field name="name">Banco BNC - Movimientos TXT (posicional)</field>
+        <field name="footer_lines_skip_count">0</field>
+        <field name="header_lines_skip_count">0</field>
+        <field name="no_header" eval="True" />
+        <field name="float_thousands_sep">none</field>
+        <field name="float_decimal_sep">comma</field>
+        <field name="file_encoding">utf-8</field>
+        <field name="delimiter">n/a</field>
+        <field name="quotechar">"</field>
+        <field name="timestamp_format">%d/%m/%Y</field>
+        <field name="timestamp_column">0</field>
+        <field name="amount_type">distinct_credit_debit</field>
+        <field name="amount_debit_column">1</field>
+        <field name="amount_credit_column">2</field>
+        <field name="balance_column">3</field>
+        <field name="description_column">4</field>
+        <field name="reference_column">5</field>
+        <field name="skip_empty_lines">True</field>
+    </record>
+    <record
         id="binance_transaction_history_statement_map"
         model="account.statement.import.sheet.mapping"
     >
