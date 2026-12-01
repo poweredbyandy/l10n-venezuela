@@ -79,19 +79,23 @@ class AccountMove(models.Model):
         "reversed_entry_id.currency_id",
     )
     def _compute_invoice_currency_rate(self):
-        res = super()._compute_invoice_currency_rate()
-        for move in self:
-            origin = move.reversed_entry_id
-            if (
-                move.move_type == "out_refund"
-                and origin
-                and move.currency_id
-                and move.currency_id != move.company_currency_id
-                and origin.currency_id == move.currency_id
-                and origin.invoice_currency_rate
-            ):
-                move.invoice_currency_rate = origin.invoice_currency_rate
-                continue
+        # Credit notes keep the origin invoice rate. Exclude them from the
+        # core compute: writing the expected rate first invalidates
+        # `line_ids.currency_rate`, which resyncs the move lines with the
+        # rate of the day and leaves the credit note unbalanced when that
+        # rate differs from the origin invoice rate.
+        refunds = self._l10n_ve_refunds_keeping_origin_rate().filtered(
+            lambda move: move.reversed_entry_id.invoice_currency_rate
+        )
+        others = self - refunds
+        res = (
+            super(AccountMove, others)._compute_invoice_currency_rate()
+            if others
+            else None
+        )
+        for move in refunds:
+            move.invoice_currency_rate = move.reversed_entry_id.invoice_currency_rate
+        for move in others:
             if (
                 not move.is_invoice(include_receipts=True)
                 or not move.currency_id
