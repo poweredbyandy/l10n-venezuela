@@ -1021,6 +1021,12 @@ class AccountMove(models.Model):
             self._l10n_ve_refund_tax_totals_should_follow_accounting()
         ):
             return tax_totals
+        if isinstance(self.id, models.NewId):
+            # In an onchange the journal items are not resynced yet, so
+            # `amount_untaxed`/`amount_tax`/`amount_total` are still the
+            # previous values. Forcing them here would freeze the totals
+            # (e.g. the VAT) when the user changes taxes in the form.
+            return tax_totals
         origin = self.reversed_entry_id
         company_cur = self.company_currency_id
         totals = deepcopy(tax_totals)
