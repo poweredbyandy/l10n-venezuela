@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Copyright 2026 andyengit
+     License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl). -->
+<odoo>
+    <record id="view_bank_statement_line_kanban_auto_reconcile" model="ir.ui.view">
+        <field name="name">account.bank.statement.line.kanban.auto.reconcile</field>
+        <field name="model">account.bank.statement.line</field>
+        <field
+            name="inherit_id"
+            ref="account_reconcile_oca.bank_statement_line_reconcile_view"
+        />
+        <field name="arch" type="xml">
+            <xpath expr="//kanban/templates" position="before">
+                <header>
+                    <button
+                        name="action_queue_ref_auto_reconcile"
+                        type="object"
+                        string="Conciliar automáticamente"
+                        display="always"
+                        class="btn-primary"
+                        groups="account.group_account_user"
+                    />
+                    <button
+                        name="action_open_reference_reconcile_queue"
+                        type="object"
+                        string="Ver cola"
+                        display="always"
+                        groups="account.group_account_user"
+                    />
+                </header>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_bank_statement_line_list_auto_reconcile" model="ir.ui.view">
+        <field name="name">account.bank.statement.line.list.auto.reconcile</field>
+        <field name="model">account.bank.statement.line</field>
+        <field
+            name="inherit_id"
+            ref="account_statement_base.account_bank_statement_line_tree"
+        />
+        <field name="arch" type="xml">
+            <xpath expr="//list" position="inside">
+                <header>
+                    <button
+                        name="action_queue_ref_auto_reconcile"
+                        type="object"
+                        string="Conciliar automáticamente"
+                        display="always"
+                        class="btn-primary"
+                        groups="account.group_account_user"
+                    />
+                    <button
+                        name="action_open_reference_reconcile_queue"
+                        type="object"
+                        string="Ver cola"
+                        display="always"
+                        groups="account.group_account_user"
+                    />
+                </header>
+            </xpath>
+        </field>
+    </record>
+
+    <record
+        id="account_bank_statement_line_search_auto_reconcile"
+        model="ir.ui.view"
+    >
+        <field name="name">account.bank.statement.line.search.auto.reconcile</field>
+        <field name="model">account.bank.statement.line</field>
+        <field
+            name="inherit_id"
+            ref="account_statement_base.account_bank_statement_line_search"
+        />
+        <field name="arch" type="xml">
+            <xpath expr="//filter[@name='not_reconciled']" position="after">
+                <filter
+                    name="in_auto_reconcile_queue"
+                    string="En cola"
+                    domain="[('in_auto_reconcile_queue', '=', True)]"
+                />
+            </xpath>
+        </field>
+    </record>
+</odoo>
