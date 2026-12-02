@@ -1,6 +1,7 @@
 from odoo import models
 
-DELIVERY_CAMPO = "Direccion de Entrega"
+DELIVERY_CAMPO = "Observaciones"
+DELIVERY_PREFIX = "DIRECCION DE DESPACHO: "
 NO_ADDRESS = "N/A"
 FIELD_MAX_LENGTH = 255
 
@@ -51,10 +52,12 @@ class AccountMove(models.Model):
         addresses = self._tfhka_delivery_addresses()
         if not addresses:
             return info_adicional
+        address = " | ".join(addresses)
+        room = max(FIELD_MAX_LENGTH - len(DELIVERY_PREFIX), 0)
         info_adicional.append(
             {
                 "campo": DELIVERY_CAMPO,
-                "valor": " | ".join(addresses)[:FIELD_MAX_LENGTH],
+                "valor": f"{DELIVERY_PREFIX}{address[:room]}",
             }
         )
         return info_adicional

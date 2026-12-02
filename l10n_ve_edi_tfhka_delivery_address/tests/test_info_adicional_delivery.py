@@ -48,8 +48,9 @@ class TestTfhkaDeliveryInfoAdicional(TransactionCase):
 
     def test_delivery_address_is_declared(self):
         entries = self._delivery_entries()
-        self.assertIn("Direccion de Entrega", entries)
-        valor = entries["Direccion de Entrega"]
+        self.assertIn("Observaciones", entries)
+        valor = entries["Observaciones"]
+        self.assertTrue(valor.startswith("DIRECCION DE DESPACHO: "))
         for fragment in ("UTA 74 CALLE C.C. TOTAL STOP", "San Cristobal", "5001"):
             self.assertIn(fragment, valor)
         self.assertNotIn("Venezuela", valor)
@@ -58,18 +59,18 @@ class TestTfhkaDeliveryInfoAdicional(TransactionCase):
 
     def test_same_address_as_buyer_is_not_declared(self):
         self.order.partner_shipping_id = self.partner
-        self.assertNotIn("Direccion de Entrega", self._delivery_entries())
+        self.assertNotIn("Observaciones", self._delivery_entries())
 
     def test_unknown_sale_order_is_not_declared(self):
         self.invoice.invoice_origin = "S0009999"
         self.assertFalse(self.invoice._tfhka_delivery_sale_orders())
-        self.assertNotIn("Direccion de Entrega", self._delivery_entries())
+        self.assertNotIn("Observaciones", self._delivery_entries())
 
     def test_address_without_domicile_is_not_declared(self):
         self.order.partner_shipping_id = self.env["res.partner"].create(
             {"name": "Sin Direccion", "country_id": self.venezuela.id}
         )
-        self.assertNotIn("Direccion de Entrega", self._delivery_entries())
+        self.assertNotIn("Observaciones", self._delivery_entries())
 
     def test_purchase_document_is_not_declared(self):
         bill = self.env["account.move"].create(
