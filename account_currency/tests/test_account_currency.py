@@ -1037,6 +1037,32 @@ class TestAccountCurrency(AccountTestInvoicingCommon):
         self.assertAlmostEqual(line.currency_rate, 2.5)
         self.assertAlmostEqual(abs(line.balance), 40.0)
 
+    def test_company_currency_ignores_stale_foreign_rate(self):
+        """A bill in the company currency must never keep a foreign rate."""
+        bill = self._create_invoice(move_type="in_invoice")
+        bill.write({"invoice_currency_rate": BCV_LIKE_RATE})
+        self.assertAlmostEqual(bill.invoice_currency_rate, 1.0)
+        self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
+
+    def test_duplicated_foreign_bill_switched_to_company_currency(self):
+        """Duplicating a foreign bill and switching to Bs stays balanced."""
+        bill = self._create_invoice(move_type="in_invoice")
+        duplicated = bill.copy()
+        duplicated.write({"currency_id": self.env.company.currency_id.id})
+        self.assertAlmostEqual(duplicated.invoice_currency_rate, 1.0)
+        self.assertAlmostEqual(sum(duplicated.line_ids.mapped("balance")), 0.0)
+
+    def test_currency_change_resets_manual_company_subtotals(self):
+        """A manual company subtotal cannot survive a currency change."""
+        bill = self._create_invoice(move_type="in_invoice")
+        line = bill.invoice_line_ids
+        line.price_subtotal_currency = 40.0
+        self.assertTrue(line.manually_price_subtotal_currency)
+        bill.write({"currency_id": self.env.company.currency_id.id})
+        self.assertFalse(line.manually_price_subtotal_currency)
+        self.assertAlmostEqual(line.price_subtotal_currency, 100.0)
+        self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
+
 
 @tagged("post_install", "-at_install")
 class TestResCurrencyRate(AccountTestInvoicingCommon):

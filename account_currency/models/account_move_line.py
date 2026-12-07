@@ -234,8 +234,12 @@ class AccountMoveLine(models.Model):
                 and line.move_id.is_invoice(include_receipts=True)
                 and line.amount_currency
             ):
-                line.balance = line.company_currency_id.round(
-                    line.amount_currency / manual_rate
+                # Writing `balance` from inside a compute must not run the
+                # journal-items balance check: the tax and payment-term lines
+                # are still being recomputed. The move write/create validates
+                # the final result anyway.
+                line.with_context(check_move_validity=False).balance = (
+                    line.company_currency_id.round(line.amount_currency / manual_rate)
                 )
         for line in self.filtered(lambda aml: not aml.currency_rate):
             line.currency_rate = line.move_id.invoice_currency_rate or 1.0

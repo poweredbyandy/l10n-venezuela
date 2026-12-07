@@ -220,6 +220,8 @@ class AccountMove(models.Model):
 
     def write(self, vals):
         inverse_edit = "l10n_ve_inverse_rate" in vals
+        if "currency_id" in vals:
+            vals = self._l10n_ve_vals_reset_manual_company_subtotals(vals)
         vals = self._l10n_ve_drop_invalid_invoice_currency_rate_from_vals(vals)
         res = super().write(vals)
         if inverse_edit:
@@ -245,13 +247,60 @@ class AccountMove(models.Model):
 
     @api.model
     def _l10n_ve_drop_invalid_invoice_currency_rate_from_vals(self, vals):
-        if vals.get("invoice_currency_rate", 1) > 0:
-            return vals
         if "invoice_currency_rate" not in vals:
             return vals
-        if not self or all(move.state == "draft" for move in self):
-            vals = dict(vals)
+        if self and not all(move.state == "draft" for move in self):
+            return vals
+        vals = dict(vals)
+        if vals["invoice_currency_rate"] <= 0:
             vals.pop("invoice_currency_rate", None)
+        elif self._l10n_ve_vals_use_company_currency(vals):
+            # A document in the company currency has no exchange rate. Keeping
+            # a stale foreign rate forces every line balance and leaves the
+            # move unbalanced ("The entry is not balanced.").
+            vals.pop("invoice_currency_rate", None)
+        return vals
+
+    def _l10n_ve_vals_use_company_currency(self, vals):
+        """Whether the currency resulting from ``vals`` is the company one."""
+        currency = self.env["res.currency"]
+        if vals.get("currency_id"):
+            currency = currency.browse(vals["currency_id"])
+        elif self:
+            currency = self[:1].currency_id
+        if not currency:
+            return False
+        if vals.get("company_id"):
+            company_currency = (
+                self.env["res.company"].browse(vals["company_id"]).currency_id
+            )
+        elif self:
+            company_currency = self[:1].company_currency_id
+        else:
+            company_currency = self.env.company.currency_id
+        return bool(company_currency) and currency == company_currency
+
+    def _l10n_ve_vals_reset_manual_company_subtotals(self, vals):
+        """Drop manual company-currency subtotals when the currency changes.
+
+        Company amounts typed for the previous currency keep forcing the line
+        ``balance``; once the document currency changes they no longer match
+        the invoice totals and the move cannot be balanced.
+        """
+        new_currency_id = vals["currency_id"]
+        commands = [
+            (1, line.id, {"manually_price_subtotal_currency": False})
+            for move in self
+            if move.is_invoice(include_receipts=True)
+            and move.state == "draft"
+            and move.currency_id.id != new_currency_id
+            for line in move.invoice_line_ids
+            if line.manually_price_subtotal_currency
+        ]
+        if not commands:
+            return vals
+        vals = dict(vals)
+        vals["invoice_line_ids"] = list(vals.get("invoice_line_ids") or []) + commands
         return vals
 
     def _l10n_ve_ensure_draft_invoice_currency_rate(self):
