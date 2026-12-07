@@ -2,7 +2,7 @@ import logging
 import re
 
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import ValidationError
 from odoo.osv import expression
 
 _logger = logging.getLogger(__name__)
@@ -37,48 +37,6 @@ class ResPartner(models.Model):
     def _l10n_ve_fiscal_locks_apply(self):
         country = self.env.company.account_fiscal_country_id
         return bool(country and country.code == VE_CODE)
-
-    def _l10n_ve_override_locked_partner_fields(self):
-        return self.env.user.has_group(
-            "l10n_ve_seniat.group_l10n_ve_override_locked_master_data"
-        )
-
-    def _l10n_ve_lock_partner_fiscal_data_enabled(self):
-        return self.env.company.l10n_ve_lock_partner_fiscal_data
-
-    def _l10n_ve_has_posted_accounting_activity(self):
-        self.ensure_one()
-        commercial = self.commercial_partner_id
-        return bool(
-            self.env["account.move.line"]
-            .sudo()
-            .search(
-                [
-                    ("partner_id", "child_of", commercial.id),
-                    ("parent_state", "=", "posted"),
-                ],
-                limit=1,
-            )
-        )
-
-    def _l10n_ve_check_fiscal_lock_on_write(self, partners, vals):
-        if (
-            self._l10n_ve_fiscal_locks_apply()
-            and self._l10n_ve_lock_partner_fiscal_data_enabled()
-            and not self._l10n_ve_override_locked_partner_fields()
-            and {"name", "vat"} & vals.keys()
-        ):
-            for partner in partners:
-                if partner._l10n_ve_has_posted_accounting_activity():
-                    raise UserError(
-                        _(
-                            "Cannot change the name or VAT of contact “%(name)s” "
-                            "because it already has posted accounting entries, "
-                            "invoices or related records. Ask a settings administrator "
-                            "to apply the change."
-                        )
-                        % {"name": partner.display_name}
-                    )
 
     def _l10n_ve_effective_country_for_write(self, vals):
         self.ensure_one()
@@ -184,12 +142,10 @@ class ResPartner(models.Model):
             final_batches.extend(self._l10n_ve_tax_residence_batches(recs, batch_vals))
         if len(final_batches) == 1:
             recs, batch_vals = final_batches[0]
-            self._l10n_ve_check_fiscal_lock_on_write(recs, batch_vals)
             return super(ResPartner, recs).write(batch_vals)
 
         res = True
         for recs, batch_vals in final_batches:
-            self._l10n_ve_check_fiscal_lock_on_write(recs, batch_vals)
             res &= super(ResPartner, recs).write(batch_vals)
         return res
 

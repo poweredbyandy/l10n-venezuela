@@ -1,8 +1,7 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import ValidationError
 from odoo.tests import tagged
-from odoo.tests.common import new_test_user
 
 from .common import L10nVeSeniatCommon
 
@@ -153,62 +152,3 @@ class TestResPartner(L10nVeSeniatCommon):
             {"name": "Nuevo sitio", "company_id": company.id}
         )
         self.assertTrue(website.id)
-
-    def test_partner_name_vat_locked_after_posted_move(self):
-        partner = self.env["res.partner"].create(
-            {
-                "name": "Cliente fiscal",
-                "country_id": self.env.ref("base.ve").id,
-                "vat": "V12345678",
-            }
-        )
-        invoice = self._l10n_ve_create_invoice(
-            move_type="out_invoice",
-            partner=partner,
-            amounts=[1000.0],
-            taxes=self.tax_sale_a,
-            post=True,
-        )
-        self.assertEqual(invoice.state, "posted")
-        user = new_test_user(
-            self.env,
-            login="l10n_ve_partner_lock_user",
-            groups="account.group_account_invoice,base.group_partner_manager",
-        )
-        self.assertFalse(
-            user.has_group("l10n_ve_seniat.group_l10n_ve_override_locked_master_data")
-        )
-        partner_as_user = partner.with_user(user)
-        with self.assertRaises(UserError):
-            partner_as_user.write({"name": "Otro nombre"})
-        with self.assertRaises(UserError):
-            partner_as_user.write({"vat": "V87654321"})
-        partner.write({"name": "Nombre admin", "vat": "V87654321"})
-        self.assertEqual(partner.name, "Nombre admin")
-        self.assertEqual(partner.vat, "V87654321")
-
-    def test_partner_name_vat_lock_can_be_disabled(self):
-        self.env.company.l10n_ve_lock_partner_fiscal_data = False
-        partner = self.env["res.partner"].create(
-            {
-                "name": "Cliente fiscal",
-                "country_id": self.env.ref("base.ve").id,
-                "vat": "V12345678",
-            }
-        )
-        invoice = self._l10n_ve_create_invoice(
-            move_type="out_invoice",
-            partner=partner,
-            amounts=[1000.0],
-            taxes=self.tax_sale_a,
-            post=True,
-        )
-        self.assertEqual(invoice.state, "posted")
-        user = new_test_user(
-            self.env,
-            login="l10n_ve_partner_lock_disabled_user",
-            groups="account.group_account_invoice,base.group_partner_manager",
-        )
-        partner.with_user(user).write({"name": "Otro nombre", "vat": "V87654321"})
-        self.assertEqual(partner.name, "Otro nombre")
-        self.assertEqual(partner.vat, "V87654321")

@@ -9,7 +9,7 @@
         />
         <field name="arch" type="xml">
             <xpath
-                expr="//div[@id='l10n_ve_seniat_div_lock_fiscal_data']"
+                expr="//div[@id='l10n_ve_seniat_div_on_behalf_third_party']"
                 position="after"
             >
                 <div
