@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <template
+        id="pdf_export_book_main_retention"
+        inherit_id="l10n_ve_reports.pdf_export_book_main"
+    >
+        <xpath expr="//header/div[hasclass('o_title')]" position="before">
+            <img
+                t-if="options.get('css_custom_class') == 'purchases_book_report' and env.company.logo"
+                t-att-src="image_data_uri(env.company.logo)"
+                style="display: block; height: 100px; width: auto; max-width: 260px; margin: 0 0 8px 0;"
+                alt=""
+            />
+        </xpath>
+        <xpath
+            expr="//table[hasclass('o_l10n_ve_book_summary')]/thead/tr/th[last()]"
+            position="after"
+        >
+            <th
+                t-if="options.get('purchase_book_layout') and summary_lines and summary_lines[0]['l10n_ve_summary_values'].get('retention_label')"
+                class="o_text_end"
+                t-out="summary_lines[0]['l10n_ve_summary_values']['retention_label']"
+            />
+        </xpath>
+        <xpath
+            expr="//table[hasclass('o_l10n_ve_book_summary')]/tbody/tr/td[last()]"
+            position="after"
+        >
+            <td
+                t-if="options.get('purchase_book_layout') and summary_line['l10n_ve_summary_values'].get('retention_label')"
+                class="o_text_end"
+                t-out="summary_line['l10n_ve_summary_values'].get('retention')"
+            />
+        </xpath>
+    </template>
+</odoo>

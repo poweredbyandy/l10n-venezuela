@@ -1,7 +1,18 @@
 .o_content.sales_book_report,
+.o_content.purchases_book_report {
+    margin: 0 2mm;
+}
+
+.o_content.sales_book_fiscal_machine_report {
+    margin-left: 14mm;
+    margin-right: 14mm;
+}
+
+.o_content.sales_book_report,
 .o_content.sales_book_fiscal_machine_report,
 .o_content.purchases_book_report {
-    margin: 0 14mm;
+    margin-top: 0;
+    margin-bottom: 0;
 
     header {
         padding: 6px 8px;

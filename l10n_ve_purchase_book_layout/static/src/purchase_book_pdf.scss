@@ -1,0 +1,19 @@
+.o_content.purchases_book_report {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+.o_content.purchases_book_report .o_table {
+    > thead tr > th:first-child {
+        width: auto !important;
+    }
+
+    > tbody {
+        .o_overflow_value,
+        .o_line_cell_value_number {
+            display: inline;
+            max-width: none;
+            white-space: normal !important;
+        }
+    }
+}
