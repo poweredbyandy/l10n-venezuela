@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <odoo>
+    <record id="sales_book_report_document_type" model="account.report.column">
+        <field name="name">Tipo de documento</field>
+        <field name="expression_label">document_type</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">25</field>
+        <field name="report_id" ref="l10n_ve_reports.sales_book_report" />
+    </record>
     <record id="sales_book_report_invoice_number" model="account.report.column">
         <field name="name">Número de Factura</field>
         <field name="expression_label">invoice_number</field>

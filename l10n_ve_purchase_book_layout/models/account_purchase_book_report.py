@@ -1,5 +1,6 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
+import copy
 import re
 
 from odoo import fields, models
@@ -24,6 +25,7 @@ _HIDDEN_LABELS = frozenset(
 _LEADING_LABELS = (
     "index",
     "document_date",
+    "document_type",
     "vat",
     "partner_name",
     "invoice_number",
@@ -48,6 +50,7 @@ _RENAMES = {
         "Fecha Emisión de Factura, Nota de Débito, Crédito y "
         "Comprobantes de Retención de IVA"
     ),
+    "document_type": "Tipo de documento",
     "partner_name": ("Nombre y Apellido, Denominación o Razón Social del Vendedor"),
     "invoice_number": "Número de Factura",
     "correlative": "Números de Control",
@@ -100,6 +103,37 @@ _TAX_LABELS = frozenset(
     }
 )
 
+_INVOICE_ONLY_LABELS = frozenset(
+    {
+        "invoice_number",
+        "correlative",
+        "credit_note_number",
+        "debit_note_number",
+        "number_invoice_affected",
+        "total_purchases_iva",
+        "total_purchases_not_iva",
+        "tax_base_general_aliquot",
+        "general_aliquot",
+        "amount_general_aliquot",
+        "tax_base_reduced_aliquot",
+        "reduced_aliquot",
+        "amount_reduced_aliquot",
+        "tax_base_extend_aliquot",
+        "extend_aliquot",
+        "amount_extend_aliquot",
+    }
+)
+
+_RETENTION_ONLY_LABELS = frozenset(
+    {
+        "date_retention",
+        "affected_invoice_date",
+        "retention_affected_number",
+        "number_retention",
+        "iva_retained",
+    }
+)
+
 
 class PurchaseBookReportCustomHandler(models.AbstractModel):
     _inherit = "account.purchase.book.report.handler.oca"
@@ -124,6 +158,7 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
         option_columns = options.get("columns") or []
         for _sequence, line in lines:
             self._fill_layout_line(report, options, option_columns, line)
+        lines = self._split_invoice_and_retention_lines(report, options, lines)
         self._sort_detail_lines_by_invoice_date(report, options, lines)
         self._add_column_totals_line(report, options, lines)
         self._add_period_retention_summary(report, options, lines)
@@ -221,6 +256,8 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
                 )
             else:
                 built["name"] = value
+            if label == "document_type":
+                built["class"] = "l10n_ve_doc_fac"
             columns[index] = built
         line["name"] = ""
 
@@ -356,6 +393,7 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
         kind = self._determinate_type_for_move(move)
         retention = self._get_retention_iva_values(move, options)
         values = {
+            "document_type": "FAC",
             "invoice_number": number if kind not in ("NC", "ND") else "",
             "credit_note_number": number if kind == "NC" else "",
             "debit_note_number": number if kind == "ND" else "",
@@ -380,6 +418,124 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
         values["retention_affected_number"] = self._vendor_document_number(target)
         return values
 
+    def _split_invoice_and_retention_lines(self, report, options, lines):
+        """Show the bill and its IVA retention as separate rows."""
+        split_lines = []
+        for sequence, line in lines:
+            if line.get("l10n_ve_summary") or not line.get("id"):
+                split_lines.append((sequence, line))
+                continue
+            move = self._move_from_line(report, line)
+            invoice_date = (move.invoice_date or move.date) if move else None
+            line["l10n_ve_doc_kind"] = "FAC"
+            line["l10n_ve_sort_date"] = invoice_date
+            retention_date = (
+                self._earliest_retention_date(move, options) if move else None
+            )
+            has_retention = self._line_has_retention(line)
+            outside = bool(move) and self._l10n_ve_move_outside_book_period(
+                move, options
+            )
+            if has_retention and not outside:
+                retention_line = copy.deepcopy(line)
+            elif has_retention:
+                retention_line = line
+            else:
+                retention_line = None
+            if not (has_retention and outside):
+                self._blank_columns(line, _RETENTION_ONLY_LABELS)
+                split_lines.append((sequence, line))
+            if not retention_line:
+                continue
+            self._apply_document_kind(retention_line, "RET")
+            self._blank_columns(retention_line, _INVOICE_ONLY_LABELS)
+            self._copy_column_name(retention_line, "date_retention", "document_date")
+            retention_line["l10n_ve_sort_date"] = retention_date or invoice_date
+            if retention_line is not line and move:
+                retention_line["id"] = report._get_generic_line_id(
+                    "account.move",
+                    move.id,
+                    markup="purchase_book_retention",
+                )
+            split_lines.append((sequence, retention_line))
+        return split_lines
+
+    def _line_has_retention(self, line):
+        if self._column_name(line, "date_retention"):
+            return True
+        if self._column_name(line, "number_retention"):
+            return True
+        return bool(self._column_amount(line, "iva_retained"))
+
+    def _apply_document_kind(self, line, kind):
+        css = "l10n_ve_doc_fac" if kind == "FAC" else "l10n_ve_doc_ret"
+        line["l10n_ve_doc_kind"] = kind
+        for column in line.get("columns") or []:
+            if column.get("expression_label") != "document_type":
+                continue
+            column["name"] = kind
+            column["no_format"] = kind
+            column["class"] = css
+            break
+
+    def _blank_columns(self, line, labels):
+        for column in line.get("columns") or []:
+            if column.get("expression_label") not in labels:
+                continue
+            column["name"] = ""
+            column["no_format"] = None
+            column["is_zero"] = True
+
+    def _column_name(self, line, label):
+        for column in line.get("columns") or []:
+            if column.get("expression_label") == label:
+                return column.get("name") or ""
+        return ""
+
+    def _column_amount(self, line, label):
+        for column in line.get("columns") or []:
+            if column.get("expression_label") != label:
+                continue
+            value = column.get("no_format")
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                return 0.0
+            return value
+        return 0.0
+
+    def _copy_column_name(self, line, source_label, target_label):
+        text = self._column_name(line, source_label)
+        for column in line.get("columns") or []:
+            if column.get("expression_label") != target_label:
+                continue
+            column["name"] = text
+            column["no_format"] = text
+            break
+
+    def _earliest_retention_date(self, move, options):
+        if (
+            not hasattr(move, "retention_iva_line_ids")
+            or not move.retention_iva_line_ids
+        ):
+            return None
+        ret_lines = (
+            move.retention_iva_line_ids.filtered(
+                lambda line: line.retention_id.state == "emitted"
+            )
+            if move.state == "posted"
+            else move.retention_iva_line_ids
+        )
+        dates = []
+        for ret_line in ret_lines:
+            retention = ret_line.retention_id
+            if (
+                not retention
+                or not retention.date
+                or self._l10n_ve_skip_retention_line(retention, options, "purchase")
+            ):
+                continue
+            dates.append(retention.date)
+        return min(dates) if dates else None
+
     def _sort_detail_lines_by_invoice_date(self, report, options, lines):
         """Order detail lines by the invoice emission date, oldest first."""
         split_at = len(lines)
@@ -394,9 +550,15 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
 
     def _invoice_sort_key(self, report, line):
         move = self._move_from_line(report, line)
-        invoice_date = (move.invoice_date or move.date) if move else None
         fallback = fields.Date.from_string("9999-12-31")
-        return (invoice_date or fallback, move.id if move else 0)
+        sort_date = line.get("l10n_ve_sort_date")
+        if not sort_date and move:
+            sort_date = move.invoice_date or move.date
+        return (
+            sort_date or fallback,
+            1 if line.get("l10n_ve_doc_kind") == "RET" else 0,
+            move.id if move else 0,
+        )
 
     def _move_from_line(self, report, line):
         line_id = line.get("id")

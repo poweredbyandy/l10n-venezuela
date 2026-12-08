@@ -33,4 +33,13 @@
             />
         </xpath>
     </template>
+
+    <template
+        id="pdf_export_cell_document_type"
+        inherit_id="l10n_ve_reports.pdf_export_cell"
+    >
+        <xpath expr="//span" position="attributes">
+            <attribute name="t-att-class">o_classes + ((' ' + cell.get('class')) if cell.get('class') else '')</attribute>
+        </xpath>
+    </template>
 </odoo>

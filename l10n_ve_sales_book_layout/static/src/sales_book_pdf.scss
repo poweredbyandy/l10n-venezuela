@@ -3,6 +3,16 @@
 .o_content.sales_book_report {
     margin-left: 0;
     margin-right: 0;
+
+    .l10n_ve_doc_fac {
+        color: #1565c0;
+        font-weight: 700;
+    }
+
+    .l10n_ve_doc_ret {
+        color: #1b7f3b;
+        font-weight: 700;
+    }
 }
 
 .o_content.sales_book_report .o_table {
