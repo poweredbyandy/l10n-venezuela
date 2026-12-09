@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <record id="purchases_book_report_document_type" model="account.report.column">
+        <field name="name">Tipo de documento</field>
+        <field name="expression_label">document_type</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">25</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+    <record id="purchases_book_report_invoice_number" model="account.report.column">
+        <field name="name">Número de Factura</field>
+        <field name="expression_label">invoice_number</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">35</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+    <record id="purchases_book_report_credit_note_number" model="account.report.column">
+        <field name="name">Número de Nota de Crédito</field>
+        <field name="expression_label">credit_note_number</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">55</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+    <record id="purchases_book_report_debit_note_number" model="account.report.column">
+        <field name="name">Número de Nota de Débito</field>
+        <field name="expression_label">debit_note_number</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">65</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+    <record
+        id="purchases_book_report_affected_invoice_date"
+        model="account.report.column"
+    >
+        <field name="name">Fecha de Emisión de Factura Afectada</field>
+        <field name="expression_label">affected_invoice_date</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">155</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+    <record
+        id="purchases_book_report_retention_affected_number"
+        model="account.report.column"
+    >
+        <field name="name">Número de Factura Afectada por Retención</field>
+        <field name="expression_label">retention_affected_number</field>
+        <field name="figure_type">string</field>
+        <field name="sequence">165</field>
+        <field name="report_id" ref="l10n_ve_reports.purchases_book_report" />
+    </record>
+</odoo>

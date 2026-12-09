@@ -880,6 +880,20 @@ class AccountReport(models.Model):
 
         return self._get_dates_period(date_from, date_to, mode, period_type=period_type)
 
+    @api.model
+    def _l10n_ve_navigation_period_offset(self, options_filter, date_from):
+        """Offset from today that selects the same month, quarter or year."""
+        anchor = fields.Date.context_today(self)
+        if "month" in options_filter:
+            return (date_from.year - anchor.year) * 12 + date_from.month - anchor.month
+        if "quarter" in options_filter:
+            return (date_from.year * 4 + (date_from.month - 1) // 3) - (
+                anchor.year * 4 + (anchor.month - 1) // 3
+            )
+        if "year" in options_filter:
+            return date_from.year - anchor.year
+        return None
+
     def _init_options_date(self, options, previous_options):  # noqa: C901
         """Initialize the 'date' options key.
 
@@ -1005,10 +1019,19 @@ class AccountReport(models.Model):
                 else:
                     shift_periods = -1 if "previous" in options_filter else 1
             else:
-                new_period = date.get(
-                    "period", -1 if "previous" in options_filter else 1
-                )
-                shift_periods = new_period
+                # PDF and Excel rebuild options twice. The second pass still
+                # has previous_month, but loses period, so every older month
+                # collapsed to the default shift of -1. Recover it from the
+                # dates already shown on screen.
+                new_period = date.get("period")
+                if new_period is None and period_date_from and period_date_to:
+                    new_period = self._l10n_ve_navigation_period_offset(
+                        options_filter,
+                        fields.Date.from_string(period_date_from),
+                    )
+                if new_period is None:
+                    new_period = -1 if "previous" in options_filter else 1
+                shift_periods = int(new_period)
                 if options["date"].get(
                     "period_type"
                 ) == "today" and not options_filter.endswith("_today"):
@@ -1024,6 +1047,8 @@ class AccountReport(models.Model):
                 shift_periods,
                 tax_period="tax_period" in options_filter,
             )
+            if options["date"] and options["date"].get("period_type") != "today":
+                options["date"]["period"] = int(shift_periods)
 
         if options.get("date", {}).get("period_type") == "today" and options[
             "date"
