@@ -108,6 +108,14 @@ class AccountMoveLine(models.Model):
         for line in self:
             line.price_total_currency = line._l10n_ve_company_currency_total()
 
+    def _l10n_ve_uses_company_currency(self):
+        self.ensure_one()
+        return bool(
+            self.currency_id
+            and self.company_currency_id
+            and self.currency_id == self.company_currency_id
+        )
+
     def _inverse_price_subtotal_currency(self):
         for line in self:
             if (
@@ -116,6 +124,17 @@ class AccountMoveLine(models.Model):
             ):
                 continue
             if self.env.context.get("l10n_ve_resetting_company_currency"):
+                continue
+            if line._l10n_ve_uses_company_currency():
+                # A document in the company currency has no exchange rate to
+                # preserve: a company amount that differs from the native one
+                # (the form resending a stale value after a tax change) can
+                # only force a fake rate on `balance` and leave the entry
+                # unbalanced.
+                line.manually_price_subtotal_currency = False
+                line.price_subtotal_currency = (
+                    line._l10n_ve_automatic_company_subtotal()
+                )
                 continue
             if line.company_currency_id.is_zero(line.price_subtotal_currency):
                 line.manually_price_subtotal_currency = False
@@ -137,6 +156,17 @@ class AccountMoveLine(models.Model):
                 line.display_type != "product"
                 or line.move_id.move_type not in INVOICE_MOVE_TYPES
             ):
+                continue
+            if line._l10n_ve_uses_company_currency():
+                # Same as the subtotal: recompute both company amounts from
+                # the line prices instead of trusting the value sent by the
+                # form, which keeps the taxes set before the last edit.
+                reset = line.with_context(l10n_ve_resetting_company_currency=True)
+                reset.manually_price_subtotal_currency = False
+                reset.price_subtotal_currency = (
+                    reset._l10n_ve_automatic_company_subtotal()
+                )
+                reset.price_total_currency = reset._l10n_ve_automatic_company_total()
                 continue
             if line.company_currency_id.is_zero(line.price_total_currency):
                 continue
@@ -223,6 +253,7 @@ class AccountMoveLine(models.Model):
         for line in self.filtered(
             lambda aml: aml.manually_price_subtotal_currency
             and aml.price_subtotal_currency
+            and not aml._l10n_ve_uses_company_currency()
         ):
             manual_rate = line._l10n_ve_manual_currency_rate()
             if not manual_rate:
@@ -533,11 +564,26 @@ class AccountMoveLine(models.Model):
             return 0.0
         return self.company_currency_id.round(foreign_total / rate)
 
+    def _l10n_ve_native_price_total(self):
+        """Line total computed now from its prices and taxes.
+
+        ``price_total`` is a stored computed field: while an onchange triggered
+        by ``tax_ids`` runs it is protected, so reading it returns the taxes
+        set before the edit. Recomputing from the line values keeps the company
+        amounts from following that stale total.
+        """
+        self.ensure_one()
+        base_line = self.move_id._prepare_product_base_line_for_taxes_computation(self)
+        self.env["account.tax"]._add_tax_details_in_base_line(
+            base_line, self.company_id
+        )
+        return base_line["tax_details"]["raw_total_included_currency"]
+
     def _l10n_ve_company_currency_total_from_company_base(self, subtotal_company):
         self.ensure_one()
         company_currency = self.company_currency_id
         if self.currency_id == company_currency:
-            return company_currency.round(self.price_total or 0.0)
+            return company_currency.round(self._l10n_ve_native_price_total())
         taxes = self.tax_ids.flatten_taxes_hierarchy()
         if not taxes:
             return company_currency.round(subtotal_company)

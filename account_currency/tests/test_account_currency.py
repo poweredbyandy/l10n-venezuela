@@ -1039,7 +1039,14 @@ class TestAccountCurrency(AccountTestInvoicingCommon):
 
     def test_company_currency_ignores_stale_foreign_rate(self):
         """A bill in the company currency must never keep a foreign rate."""
-        bill = self._create_invoice(move_type="in_invoice")
+        bill = self.init_invoice(
+            "in_invoice",
+            partner=self.partner_a,
+            invoice_date="2024-01-10",
+            currency=self.env.company.currency_id,
+            amounts=[100.0],
+            taxes=self.env["account.tax"],
+        )
         bill.write({"invoice_currency_rate": BCV_LIKE_RATE})
         self.assertAlmostEqual(bill.invoice_currency_rate, 1.0)
         self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
@@ -1061,6 +1068,83 @@ class TestAccountCurrency(AccountTestInvoicingCommon):
         bill.write({"currency_id": self.env.company.currency_id.id})
         self.assertFalse(line.manually_price_subtotal_currency)
         self.assertAlmostEqual(line.price_subtotal_currency, 100.0)
+        self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
+
+    def _create_company_currency_bill_with_mixed_taxes(self):
+        tax16 = self._sale_percent_tax(16, type_tax_use="purchase")
+        tax0 = self._sale_percent_tax(0, type_tax_use="purchase")
+        partner = self.env["res.partner"].create(
+            {
+                "name": "Mixed taxes partner",
+                "vat": "J-12345678-9",
+                "country_id": self.env.ref("base.ve").id,
+            }
+        )
+        bill_vals = {
+            "move_type": "in_invoice",
+            "partner_id": partner.id,
+            "invoice_date": "2026-10-20",
+            "currency_id": self.env.company.currency_id.id,
+            "invoice_line_ids": [
+                (
+                    0,
+                    0,
+                    {
+                        "name": "Taxed",
+                        "product_id": self.product_a.id,
+                        "quantity": 1.0,
+                        "price_unit": 41233.30,
+                        "tax_ids": [(6, 0, tax16.ids)],
+                    },
+                )
+            ],
+        }
+        if "pricelist_id" in self.env["account.move"]._fields:
+            bill_vals["pricelist_id"] = False
+        bill = self.env["account.move"].create(bill_vals)
+        return bill, tax16, tax0
+
+    def test_company_currency_mixed_taxes_form_keeps_native_total(self):
+        """A Bs bill with two lines of the same product and different taxes.
+
+        The form resends the company total computed before the tax change;
+        it must not become a manual rate that unbalances the entry.
+        """
+        bill, _tax16, tax0 = self._create_company_currency_bill_with_mixed_taxes()
+        with Form(bill) as move_form:
+            with move_form.invoice_line_ids.new() as line_form:
+                line_form.product_id = self.product_a
+                line_form.quantity = 1.0
+                line_form.price_unit = 4123.30
+                line_form.tax_ids.clear()
+                line_form.tax_ids.add(tax0)
+        lines = bill.invoice_line_ids.sorted("id")
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertFalse(line.manually_price_subtotal_currency)
+            self.assertAlmostEqual(line.price_subtotal_currency, line.price_subtotal)
+            self.assertAlmostEqual(line.price_total_currency, line.price_total)
+        self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
+        bill.action_post()
+        self.assertEqual(bill.state, "posted")
+        self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
+
+    def test_company_currency_stale_company_total_is_ignored(self):
+        """A stale company total from the form cannot force a fake rate."""
+        bill, _tax16, _tax0 = self._create_company_currency_bill_with_mixed_taxes()
+        line = bill.invoice_line_ids
+        line.write(
+            {
+                "price_subtotal_currency": line.price_subtotal + 10.0,
+                "price_total_currency": line.price_total + 10.0,
+                "manually_price_subtotal_currency": True,
+            }
+        )
+        self.assertFalse(line.manually_price_subtotal_currency)
+        self.assertAlmostEqual(line.currency_rate, 1.0)
+        self.assertAlmostEqual(line.price_subtotal_currency, line.price_subtotal)
+        self.assertAlmostEqual(line.price_total_currency, line.price_total)
+        self.assertAlmostEqual(abs(line.balance), abs(line.price_subtotal))
         self.assertAlmostEqual(sum(bill.line_ids.mapped("balance")), 0.0)
 
 
