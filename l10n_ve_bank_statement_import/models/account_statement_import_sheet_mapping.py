@@ -1,9 +1,12 @@
-from odoo import fields, models
+from odoo import api, fields, models
 
 
 class AccountStatementImportSheetMapping(models.Model):
     _inherit = "account.statement.import.sheet.mapping"
 
+    delimiter = fields.Selection(
+        selection_add=[("pipe", "pipe (|)")],
+    )
     lines_skip_after_header = fields.Integer(
         string="Líneas a omitir después del header",
         default=0,
@@ -35,3 +38,9 @@ class AccountStatementImportSheetMapping(models.Model):
         help="Columna donde se encuentra el saldo final "
         "(puede ser número 1-based o letra como 'E')",
     )
+
+    @api.model
+    def _decode_column_delimiter_character(self, delimiter):
+        if delimiter == "pipe":
+            return "|"
+        return super()._decode_column_delimiter_character(delimiter)
