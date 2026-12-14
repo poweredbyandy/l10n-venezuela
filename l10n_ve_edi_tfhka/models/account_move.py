@@ -808,6 +808,28 @@ class AccountMove(models.Model):
             code = product.barcode or product.default_code or ""
         return (code or "")[:60]
 
+    def _tfhka_get_line_description(self, line):
+        """Return the item description without the default code prefix.
+
+        ``line.name`` is computed from ``product.display_name`` and usually
+        starts with ``[default_code]``. The code is already sent in
+        ``codigoPLU``, so the description keeps only the product name; any
+        extra text present on the line is preserved.
+        """
+        product = line.product_id
+        description = (line.name or "").strip()
+        if not product:
+            return description[:500]
+        code = (product.default_code or "").strip()
+        prefix = f"[{code}] " if code else ""
+        if prefix and description.startswith(prefix):
+            description = description[len(prefix):].strip()
+        if not description:
+            description = (
+                product.with_context(display_default_code=False).display_name or ""
+            )
+        return description[:500]
+
     def _tfhka_line_document_amounts(self, line):
         """Amounts declared for ``detallesItems`` in the document currency.
 
@@ -2269,7 +2291,7 @@ class AccountMove(models.Model):
             "indicadorBienoServicio": "2"
             if product and product.type == "service"
             else "1",
-            "descripcion": (line.name or product.display_name or "")[:500],
+            "descripcion": self._tfhka_get_line_description(line),
             "cantidad": self._l10n_ve_edi_format_decimal(qty),
             "unidadMedida": (line.product_uom_id.name or "UND")[:3],
             "precioUnitario": self._l10n_ve_edi_format_decimal(pu),

@@ -210,6 +210,37 @@ class TestTfhkaApiV22(TestL10nVeIgtfCommon):
         )
         self.assertAlmostEqual(totals["inv"]["subtotal"], invoice.amount_untaxed)
 
+    def test_item_description_omits_default_code(self):
+        product = self.env["product.product"].create(
+            {
+                "name": "Producto TFHKA",
+                "default_code": "REF-TFHKA",
+            }
+        )
+        invoice = self._new_move(
+            self.partner,
+            self.revenue_account,
+            price=100.0,
+            product=product,
+        )
+        line = invoice.invoice_line_ids
+        line.name = product.display_name
+        breakdown = invoice._tfhka_get_line_price_breakdown(line)
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(detail["descripcion"], "Producto TFHKA")
+
+        line.name = f"{product.display_name}\nTexto adicional"
+        breakdown = invoice._tfhka_get_line_price_breakdown(line)
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(detail["descripcion"], "Producto TFHKA\nTexto adicional")
+
+    def test_item_description_without_product_keeps_line_name(self):
+        invoice = self._new_move(self.partner, self.revenue_account)
+        line = invoice.invoice_line_ids
+        breakdown = invoice._tfhka_get_line_price_breakdown(line)
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(detail["descripcion"], "Line")
+
     def _tfhka_usd_invoice(self, price, quantity=3.0, discount=0.2, lines=1):
         tax = self.company_data["default_tax_sale"]
         vals = {
