@@ -32,6 +32,28 @@
                     groups="account.group_account_manager"
                 />
             </xpath>
+            <xpath expr="//group[@name='l10n_ve_edi_digital_group']" position="after">
+                <group
+                    name="l10n_ve_edi_tfhka_info_adicional_group"
+                    string="Información adicional TFHKA"
+                    invisible="l10n_ve_emission_medium != 'digital' or l10n_ve_edi_provider != 'tfhka'"
+                >
+                    <field
+                        name="l10n_ve_edi_tfhka_info_adicional_ids"
+                        nolabel="1"
+                        colspan="2"
+                    >
+                        <list editable="bottom">
+                            <field name="sequence" widget="handle" />
+                            <field name="campo" placeholder="Ej. CodCliente" />
+                            <field
+                                name="valor"
+                                placeholder="Campo de account.move, ej. partner_id"
+                            />
+                        </list>
+                    </field>
+                </group>
+            </xpath>
         </field>
     </record>
 </odoo>

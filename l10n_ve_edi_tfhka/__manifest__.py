@@ -1,7 +1,7 @@
 {
     "name": "Venezuela TFHKA EDI",
     "summary": "Conector The Factory HKA para facturacion digital Venezuela",
-    "version": "18.0.2.3.1",
+    "version": "18.0.2.4.0",
     "category": "Accounting/Localizations",
     "author": "andyengit, Odoo Community Association (OCA)",
     "maintainer": "andyengit",

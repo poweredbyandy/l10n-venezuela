@@ -1,5 +1,5 @@
 from odoo import Command
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tests import tagged
 
 from odoo.addons.l10n_ve_igtf.tests.common import TestL10nVeIgtfCommon
@@ -211,11 +211,15 @@ class TestTfhkaApiV22(TestL10nVeIgtfCommon):
         self.assertAlmostEqual(totals["inv"]["subtotal"], invoice.amount_untaxed)
 
     def test_item_description_omits_default_code(self):
-        product = self.env["product.product"].create(
-            {
-                "name": "Producto TFHKA",
-                "default_code": "REF-TFHKA",
-            }
+        product = (
+            self.env["product.product"]
+            .sudo()
+            .create(
+                {
+                    "name": "Producto TFHKA",
+                    "default_code": "REF-TFHKA",
+                }
+            )
         )
         invoice = self._new_move(
             self.partner,
@@ -240,6 +244,71 @@ class TestTfhkaApiV22(TestL10nVeIgtfCommon):
         breakdown = invoice._tfhka_get_line_price_breakdown(line)
         detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
         self.assertEqual(detail["descripcion"], "Line")
+
+    def test_info_adicional_from_journal_config(self):
+        term = self.env["account.payment.term"].create(
+            {"name": "Crédito a 30 días"}
+        )
+        self.tfhka_journal.write(
+            {
+                "l10n_ve_edi_tfhka_info_adicional_ids": [
+                    Command.create({"campo": "CodCliente", "valor": "ref"}),
+                    Command.create(
+                        {
+                            "campo": "CondicionPago",
+                            "valor": "invoice_payment_term_id",
+                        }
+                    ),
+                    Command.create(
+                        {
+                            "campo": "FechaVencimiento",
+                            "valor": "invoice_date_due",
+                        }
+                    ),
+                    Command.create({"campo": "Vacio", "valor": "invoice_origin"}),
+                ]
+            }
+        )
+        invoice = self._new_move(self.partner, self.revenue_account)
+        invoice.write(
+            {
+                "ref": "CLI-0045",
+                "invoice_payment_term_id": term.id,
+            }
+        )
+        entries = {
+            entry["campo"]: entry["valor"]
+            for entry in invoice._tfhka_build_info_adicional()
+        }
+        self.assertEqual(entries["CodCliente"], "CLI-0045")
+        self.assertEqual(entries["CondicionPago"], term.display_name)
+        self.assertEqual(
+            entries["FechaVencimiento"],
+            invoice.invoice_date_due.strftime("%d/%m/%Y"),
+        )
+        self.assertNotIn("Vacio", entries)
+        payload = invoice._tfhka_build_documento_electronico_payload()
+        self.assertEqual(
+            payload["documentoElectronico"]["infoAdicional"],
+            [
+                {"campo": "CodCliente", "valor": "CLI-0045"},
+                {"campo": "CondicionPago", "valor": term.display_name},
+                {
+                    "campo": "FechaVencimiento",
+                    "valor": invoice.invoice_date_due.strftime("%d/%m/%Y"),
+                },
+            ],
+        )
+
+    def test_info_adicional_requires_move_field(self):
+        with self.assertRaises(ValidationError):
+            self.env["l10n_ve.edi.tfhka.info.adicional"].create(
+                {
+                    "journal_id": self.tfhka_journal.id,
+                    "campo": "CodCliente",
+                    "valor": "campo_inexistente",
+                }
+            )
 
     def _tfhka_usd_invoice(self, price, quantity=3.0, discount=0.2, lines=1):
         tax = self.company_data["default_tax_sale"]

@@ -44,6 +44,15 @@ class AccountJournal(models.Model):
             "en otro ambiente."
         ),
     )
+    l10n_ve_edi_tfhka_info_adicional_ids = fields.One2many(
+        "l10n_ve.edi.tfhka.info.adicional",
+        "journal_id",
+        string="Información adicional TFHKA",
+        help=(
+            "Pares campo/valor enviados en documentoElectronico.infoAdicional. "
+            "El valor se toma del campo de account.move indicado en cada línea."
+        ),
+    )
 
     @api.constrains("l10n_ve_edi_tfhka_environment_digit")
     def _check_l10n_ve_edi_tfhka_environment_digit(self):

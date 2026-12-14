@@ -9,7 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
-from odoo.tools import float_round
+from odoo.tools import float_round, html2plaintext
 
 from odoo.addons.l10n_ve_edi.models.edi_mixin import STATE_SENT
 
@@ -2242,7 +2242,65 @@ class AccountMove(models.Model):
         return data
 
     def _tfhka_build_info_adicional(self):
-        return []
+        self.ensure_one()
+        entries = []
+        configs = self.journal_id.sudo().l10n_ve_edi_tfhka_info_adicional_ids
+        for config in configs:
+            campo = (config.campo or "").strip()
+            if not campo:
+                continue
+            valor = self._tfhka_get_info_adicional_value(config.valor)
+            if not valor:
+                continue
+            entries.append({"campo": campo[:255], "valor": valor[:255]})
+        return entries
+
+    def _tfhka_get_info_adicional_value(self, field_name):
+        """Resolve ``field_name`` on the move and render it as plain text."""
+        self.ensure_one()
+        field_name = (field_name or "").strip()
+        field = self._fields.get(field_name)
+        if not field:
+            _logger.warning(
+                "TFHKA infoAdicional: '%s' no es un campo de account.move",
+                field_name,
+            )
+            return ""
+        try:
+            value = self[field_name]
+        except Exception:
+            _logger.warning(
+                "TFHKA infoAdicional: no se pudo leer '%s' en %s",
+                field_name,
+                self.display_name,
+                exc_info=True,
+            )
+            return ""
+        return self._tfhka_format_info_adicional_value(field, value)
+
+    def _tfhka_format_info_adicional_value(self, field, value):
+        """Render an ORM value as the plain string expected by TFHKA."""
+        if value is False or value is None:
+            return ""
+        if field.type == "many2one":
+            return value.display_name or ""
+        if field.type in ("one2many", "many2many"):
+            return ", ".join(value.mapped("display_name"))
+        if field.type == "date":
+            return value.strftime("%d/%m/%Y")
+        if field.type == "datetime":
+            value = fields.Datetime.context_timestamp(self, value)
+            return value.strftime("%d/%m/%Y %H:%M")
+        if field.type == "selection":
+            labels = dict(field._description_selection(self.env))
+            return labels.get(value, value) or ""
+        if field.type == "html":
+            return html2plaintext(value or "").strip()
+        if field.type == "boolean":
+            return _("Sí") if value else _("No")
+        if field.type in ("float", "monetary"):
+            return f"{value:.6f}".rstrip("0").rstrip(".")
+        return str(value).strip()
 
     def _tfhka_build_info_adicional_item(self, line):
         return []

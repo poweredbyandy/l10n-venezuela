@@ -1,5 +1,6 @@
 from . import client
 from . import tfhka_document_mixin
+from . import l10n_ve_edi_tfhka_info_adicional
 from . import account_journal
 from . import account_move
 from . import account_retention

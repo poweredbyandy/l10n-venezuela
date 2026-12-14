@@ -8,8 +8,13 @@
    choose provider **The Factory HKA** and set serie, branch and
    environment digit so they match the numbering range in the TFHKA
    portal.
-4. Click **Numeración TFHKA** on the journal to check that TFHKA has an
+4. In the same journal, section **Información adicional TFHKA**, add the
+   pairs the environment requires. **Campo** is the exact name sent to
+   TFHKA (for example `DiasCredito`) and **Valor** is the technical name
+   of an `account.move` field (for example `invoice_date_due`,
+   `invoice_payment_term_id` or `ref`). Empty values are not sent.
+5. Click **Numeración TFHKA** on the journal to check that TFHKA has an
    available numbering range for each document type you emit.
-5. For customers outside Venezuela, set the country, the tax ID and the
+6. For customers outside Venezuela, set the country, the tax ID and the
    field **Tipo de identificación extranjera (TFHKA)** (for example RUT
    or NIT) on the contact.
