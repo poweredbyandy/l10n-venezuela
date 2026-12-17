@@ -2303,7 +2303,10 @@ class AccountMove(models.Model):
         return str(value).strip()
 
     def _tfhka_build_info_adicional_item(self, line):
-        return []
+        description = self._tfhka_get_line_description(line).strip()
+        if not description:
+            return []
+        return [{"campo": "Descripcion", "valor": description[:255]}]
 
     def _tfhka_apply_currency_delta(self, amounts, target, currency):
         """Spread a rounding gap, one currency unit at a time, from the first line."""

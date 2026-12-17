@@ -245,6 +245,27 @@ class TestTfhkaApiV22(TestL10nVeIgtfCommon):
         detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
         self.assertEqual(detail["descripcion"], "Line")
 
+    def test_info_adicional_item_sends_line_description(self):
+        invoice = self._new_move(self.partner, self.revenue_account)
+        line = invoice.invoice_line_ids
+        breakdown = invoice._tfhka_get_line_price_breakdown(line)
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(
+            detail["infoAdicionalItem"],
+            [{"campo": "Descripcion", "valor": "Line"}],
+        )
+
+        line.name = "Descripcion larga " * 20
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(
+            detail["infoAdicionalItem"],
+            [{"campo": "Descripcion", "valor": line.name.strip()[:255]}],
+        )
+
+        line.name = False
+        detail = invoice._tfhka_build_item_detail(1, line, "E", 0.0, 0.0, breakdown)
+        self.assertEqual(detail["infoAdicionalItem"], [])
+
     def test_info_adicional_from_journal_config(self):
         term = self.env["account.payment.term"].create(
             {"name": "Crédito a 30 días"}
