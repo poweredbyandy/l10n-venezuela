@@ -19,7 +19,7 @@
                 />
             </button>
             <button
-                t-if="isVenezuelaPos"
+                t-if="isVenezuelaPos and availableInvoiceJournals.length > 1"
                 class="button js_invoice_journal btn btn-light btn-lg d-flex align-items-center text-start w-100 w-md-50 lh-lg"
                 t-att-class="{ 'highlight active': true, disabled: !canChangeInvoiceJournal }"
                 t-att-disabled="!canChangeInvoiceJournal"

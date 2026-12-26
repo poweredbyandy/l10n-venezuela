@@ -7,7 +7,7 @@
     >
         <xpath expr="//SelectPartnerButton" position="after">
             <button
-                t-if="!props.showRemainingButtons and availableInvoiceJournals.length"
+                t-if="!props.showRemainingButtons and availableInvoiceJournals.length > 1"
                 t-att-class="buttonClass"
                 t-att-disabled="!canChangeInvoiceJournal"
                 t-on-click="() => this.clickInvoiceJournal()"
@@ -30,7 +30,7 @@
             position="inside"
         >
             <button
-                t-if="availableInvoiceJournals.length"
+                t-if="availableInvoiceJournals.length > 1"
                 t-att-class="buttonClass"
                 t-att-disabled="!canChangeInvoiceJournal"
                 t-on-click="() => this.clickInvoiceJournal()"
