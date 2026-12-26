@@ -1,3 +1,5 @@
-Adds SENIAT BuscaRif lookup buttons on Venezuelan contacts so users can
-fetch taxpayer name, taxpayer type and withholding type from the
-official portal.
+Adds a SENIAT RIF lookup button on Venezuelan contacts. The lookup uses
+the official taxpayer API behind the new SENIAT portal
+(https://www.seniat.gob.ve/consultas/rif): a wizard shows the captcha
+image, the user types the code and the taxpayer name, condition and
+withholding type are filled on the contact.

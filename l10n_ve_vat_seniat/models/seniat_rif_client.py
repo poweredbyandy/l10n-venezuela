@@ -1,666 +1,292 @@
+"""Client for the new SENIAT taxpayer API (apicontri.seniat.gob.ve).
+
+The public portal (https://www.seniat.gob.ve/consultas/rif) talks to this
+API from the browser.  Every taxpayer lookup is gated behind a captcha:
+
+1. ``GET /captcha/token`` returns an opaque token.
+2. ``GET /captcha?token=<token>`` returns the image with the challenge.
+3. ``POST /captcha`` with ``{"token": ..., "code": ...}`` validates it.
+4. ``GET /v1/consulta-rif?rif=<RIF>&captchaToken=<token>`` returns the data.
+
+The token tolerates failed lookups and repeated validations, but it is
+consumed by the first successful lookup and has a short (around one
+minute) time to live, so the wizard must query right after the user types
+the code.
+"""
+
+import base64
 import logging
 import re
-import shutil
-import unicodedata
-from collections import defaultdict
-from io import BytesIO
 
 import requests
-from lxml import html
-from PIL import Image, ImageFilter, ImageOps
 
-from .seniat_field_mapper import (
-    enrich_from_key_values,
-    extract_table_key_values,
-    rif_from_seniat_text,
-)
+from odoo import _
 
 _logger = logging.getLogger(__name__)
 
-BASE = "http://contribuyente.seniat.gob.ve/BuscaRif/"
+API_BASE_PARAM = "l10n_ve_vat_seniat.api_base_url"
+DEFAULT_API_BASE = "https://apicontri.seniat.gob.ve/api"
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
-CAPTCHA_MISMATCH_MARKERS = (
-    "no coincide con la imagen",
-    "no coincide con la imagen.",
-    "el codigo no coincide",
-    "el código no coincide",
-)
-MAX_LOG_SNIPPET = 700
+TIMEOUT = (10, 30)
+
+RIF_RE = re.compile(r"^([VEPJGC])(\d{1,9})$")
+
+NOT_FOUND_CODE = "RIF_INQUIRY_NOT_FOUND"
 
 
-def _strip_accents_lower(text):
-    if not text:
-        return ""
-    nfkd = unicodedata.normalize("NFD", text)
-    stripped = "".join(c for c in nfkd if unicodedata.category(c) != "Mn")
-    return stripped.lower()
+class SeniatApiError(Exception):
+    """Raised when the SENIAT API answers with a problem document."""
+
+    def __init__(self, message, code=None, status=None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
-def _snippet(text, limit=MAX_LOG_SNIPPET):
-    if not text:
-        return ""
-    one = re.sub(r"\s+", " ", text).strip()
-    if len(one) <= limit:
-        return one
-    return one[:limit] + "…"
-
-
-def _clean_tesseract_line(raw):
-    if not raw:
-        return ""
-    text = re.sub(r"[^0-9A-Za-z]", "", raw).strip()
-    if not text:
-        text = re.sub(r"\s+", "", raw)
-    return text[:10]
-
-
-CAPTCHA_LEN_MIN = 4
-CAPTCHA_LEN_MAX = 10
-MIN_WORD_CONFIDENCE_LINE = 28
-POST_TRIES_PER_IMAGE = 5
-MAX_TESSERACT_CALLS_VARIANTS = 22
-QUERY_RIF_MAX_CAPTCHA_ROUNDS = 12
-
-
-def _plausible_captcha_code(s):
-    if not s:
-        return False
-    ln = len(s)
-    if ln < CAPTCHA_LEN_MIN or ln > CAPTCHA_LEN_MAX:
-        return False
-    if re.search(r"(.)\1{3,}", s):
-        return False
-    if ln >= 7 and len(set(s.lower())) / ln < 0.45:
-        return False
-    return True
-
-
-def _line_concat_from_tesseract_data(data):
-    n = len(data.get("text") or [])
-    groups = defaultdict(list)
-    for i in range(n):
-        raw_t = (data["text"][i] or "").strip()
-        if not raw_t:
-            continue
-        try:
-            conf = int(float(data["conf"][i]))
-        except (ValueError, TypeError):
-            continue
-        if conf < MIN_WORD_CONFIDENCE_LINE:
-            continue
-        try:
-            line_key = (
-                int(data["page_num"][i]),
-                int(data["block_num"][i]),
-                int(data["par_num"][i]),
-                int(data["line_num"][i]),
-            )
-            left = int(data["left"][i])
-        except (KeyError, IndexError, ValueError, TypeError):
-            continue
-        groups[line_key].append((left, raw_t, conf))
-    rows = []
-    for parts in groups.values():
-        parts.sort(key=lambda x: x[0])
-        glued = "".join(p[1] for p in parts)
-        cleaned = _clean_tesseract_line(glued)
-        if len(cleaned) < CAPTCHA_LEN_MIN:
-            continue
-        min_c = min(p[2] for p in parts)
-        avg_c = sum(p[2] for p in parts) / len(parts)
-        if min_c < 18:
-            continue
-        score = avg_c * 0.62 + min_c * 0.38
-        rows.append((score, min_c, avg_c, cleaned))
-    rows.sort(key=lambda x: -x[0])
-    return rows
-
-
-def _confidence_scored_reads(image_bytes):
-    import pytesseract
-    from pytesseract import Output
-
-    whitelist = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    variants = dict(_iter_captcha_variants(image_bytes))
-    preferred_order = (
-        "autocontrast_x5",
-        "rgb_L_x5",
-        "legacy_soft",
-        "autocontrast_g4_x2",
-        "thresh110",
-        "blur12_thresh125",
-        "thresh140",
-    )
-    scored = []
-    for tag in preferred_order:
-        proc = variants.get(tag)
-        if proc is None:
-            continue
-        for psm in (7, 8):
-            cfg = f"--oem 3 --psm {psm} " f"-c tessedit_char_whitelist={whitelist}"
-            try:
-                data = pytesseract.image_to_data(
-                    proc, config=cfg, output_type=Output.DICT
-                )
-            except Exception:
-                continue
-            for score, _min_c, _avg_c, cleaned in _line_concat_from_tesseract_data(
-                data
-            ):
-                if not _plausible_captcha_code(cleaned):
-                    continue
-                scored.append((score, cleaned, tag, psm))
-            try:
-                raw = pytesseract.image_to_string(proc, config=cfg) or ""
-            except Exception:
-                raw = ""
-            whole = _clean_tesseract_line(raw)
-            if _plausible_captcha_code(whole):
-                scored.append((69.0, whole, tag, f"string_psm{psm}"))
-    by_txt = {}
-    for row in scored:
-        sc, txt, tg, pm = row
-        if txt not in by_txt or sc > by_txt[txt][0]:
-            by_txt[txt] = row
-    return sorted(by_txt.values(), key=lambda x: -x[0])
-
-
-def _merge_confidence_and_strings(confidence_rows, string_candidates):
-    best_by_text = {}
-    for conf, text, tag, psm in confidence_rows:
-        text = text.strip()
-        if text not in best_by_text or conf > best_by_text[text][0]:
-            best_by_text[text] = (float(conf), tag, psm)
-    ordered_by_conf = sorted(
-        best_by_text.keys(),
-        key=lambda t: (
-            -best_by_text[t][0],
-            -min(abs(len(t) - 6), 5),
+def _error_message(code, status, fallback=None):
+    messages = {
+        "TAXPAYER_RIF_INVALID": _(
+            "El RIF lleva una letra (V, E, J, P, G o C) y 9 dígitos."
         ),
-    )
-    seen = set(ordered_by_conf)
-    rest = [
-        s for s in string_candidates if s not in seen and _plausible_captcha_code(s)
-    ]
-    rest.sort(key=lambda s: (-min(abs(len(s) - 6), 6), -len(s)))
-    merged = ordered_by_conf + rest
-    uniq = []
-    for s in merged:
-        if s not in uniq:
-            uniq.append(s)
-    return uniq, best_by_text
-
-
-def _gray_mean(im_rgb):
-    g = im_rgb.convert("L")
-    pixels = list(g.getdata())
-    if not pixels:
-        return 128.0
-    return sum(pixels) / len(pixels)
-
-
-def _iter_captcha_variants(image_bytes):
-    im = Image.open(BytesIO(image_bytes)).convert("RGB")
-    g4 = _scale_gray(im, 4)
-    yield "rgb_L_x5", _scale_gray(im, 5)
-    yield "autocontrast_x5", ImageOps.autocontrast(_scale_gray(im, 5))
-    yield (
-        "autocontrast_g4_x2",
-        ImageOps.autocontrast(g4).resize(
-            (g4.size[0] * 2, g4.size[1] * 2),
-            Image.Resampling.LANCZOS,
+        "RIF_INQUIRY_NATIONAL_ID_INVALID": _(
+            "La cédula lleva de 6 a 8 dígitos, sin letra ni puntos."
         ),
-    )
-    yield "thresh110", g4.point(lambda p: 255 if p > 110 else 0)
-    yield "thresh140", g4.point(lambda p: 255 if p > 140 else 0)
-    mean = _gray_mean(im)
-    if mean < 130:
-        yield "invert_autocontrast_x5", ImageOps.invert(_scale_gray(im, 5))
-        yield (
-            "invert_autocontrast_x5_ops",
-            ImageOps.autocontrast(ImageOps.invert(_scale_gray(im, 5))),
+        "RIF_INQUIRY_CRITERIA_REQUIRED": _("Escribe el RIF o la cédula."),
+        "RIF_INQUIRY_CAPTCHA_REQUIRED": _(
+            "Por seguridad, escribe el código de verificación y vuelve a buscar."
+        ),
+        "RIF_INQUIRY_CAPTCHA_INVALID": _(
+            "El código de verificación venció o ya se usó. "
+            "Escribe el del recuadro nuevo y vuelve a buscar."
+        ),
+        "RIF_INQUIRY_CAPTCHA_UNAVAILABLE": _(
+            "El servicio de verificación del SENIAT no está disponible "
+            "en este momento. Intenta de nuevo en unos minutos."
+        ),
+        NOT_FOUND_CODE: _("No existe el contribuyente solicitado."),
+    }
+    if code in messages:
+        return messages[code]
+    if status == 429:
+        return _(
+            "Hiciste muchas consultas seguidas. "
+            "Espera unos minutos y vuelve a intentarlo."
         )
-    mild = g4.filter(ImageFilter.GaussianBlur(radius=1.2))
-    yield "blur12_thresh125", mild.point(lambda p: 255 if p > 125 else 0)
-    yield "legacy_soft", _preprocess_captcha_soft(image_bytes)
-
-
-def _scale_gray(im_rgb, factor):
-    g = im_rgb.convert("L")
-    w, h = g.size
-    return g.resize((w * factor, h * factor), Image.Resampling.LANCZOS)
-
-
-def _preprocess_captcha_soft(image_bytes):
-    im = Image.open(BytesIO(image_bytes)).convert("RGB")
-    w, h = im.size
-    tam = 4
-    im = im.resize((w * tam, h * tam), Image.Resampling.LANCZOS)
-    gray = im.convert("L")
-    gray = gray.point(lambda p: 255 if p > 118 else 0)
-    gray = gray.filter(ImageFilter.GaussianBlur(radius=1.8))
-    gray = gray.point(lambda p: 255 if p > 120 else 0)
-    gw, gh = gray.size
-    per = 1.25
-    canvas = Image.new("L", (int(gw * per), int(gh * per)), 255)
-    x = max(0, int((gw * per - gw) / 2))
-    y = max(0, int((gh * per - gh) / 2))
-    canvas.paste(gray, (x, y))
-    return canvas.resize((320, 96), Image.Resampling.LANCZOS)
-
-
-def _raw_repr(raw):
-    r = repr(raw)
-    return r[:160] + ("…" if len(r) > 160 else "")
-
-
-def _collect_ocr_candidates(image_bytes):
-    import pytesseract
-
-    _require_tesseract()
-    whitelist = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    candidates = []
-    seen = set()
-    calls = 0
-
-    for tag, proc in _iter_captcha_variants(image_bytes):
-        for psm in (7, 8):
-            for use_wl in (True, False):
-                if calls >= MAX_TESSERACT_CALLS_VARIANTS or len(seen) >= 10:
-                    return candidates
-                cfg = f"--oem 3 --psm {psm}"
-                if use_wl:
-                    cfg += f" -c tessedit_char_whitelist={whitelist}"
-                calls += 1
-                try:
-                    raw = pytesseract.image_to_string(proc, config=cfg) or ""
-                except Exception as exc:
-                    _logger.debug(
-                        "l10n_ve_vat_seniat OCR skip tag=%s psm=%s wl=%s: %s",
-                        tag,
-                        psm,
-                        use_wl,
-                        exc,
-                    )
-                    continue
-                cleaned = _clean_tesseract_line(raw)
-                if len(cleaned) < CAPTCHA_LEN_MIN:
-                    continue
-                if not _plausible_captcha_code(cleaned):
-                    continue
-                if cleaned not in seen:
-                    seen.add(cleaned)
-                    candidates.append(cleaned)
-                    _logger.debug(
-                        "l10n_ve_vat_seniat OCR hit tag=%s psm=%s wl=%s raw=%s -> %r",
-                        tag,
-                        psm,
-                        use_wl,
-                        _raw_repr(raw),
-                        cleaned,
-                    )
-    return candidates
-
-
-def _ocr_ranked_codes(image_bytes):
-    _require_tesseract()
-    conf_rows = _confidence_scored_reads(image_bytes)
-    max_conf = max((row[0] for row in conf_rows), default=0)
-    long_ok = any(len(row[1]) >= 5 and row[0] >= 68 for row in conf_rows)
-    if max_conf >= 78 and long_ok:
-        string_fallback = []
-    else:
-        string_fallback = _collect_ocr_candidates(image_bytes)
-    merged, conf_map = _merge_confidence_and_strings(conf_rows, string_fallback)
-    if not merged:
-        merged_fb = [
-            s for s in _collect_ocr_candidates_fallback_loose(image_bytes) if s
-        ]
-        merged = merged_fb
-        conf_map = {}
-    top_dbg = []
-    for t in merged[:5]:
-        if t in conf_map:
-            top_dbg.append(f"{t}({conf_map[t][0]}%)")
-        else:
-            top_dbg.append(t)
-    _logger.info(
-        "l10n_ve_vat_seniat OCR orden=%s "
-        "(linea completa concatenada; max %s POST/imagen) len_bytes=%s",
-        top_dbg,
-        POST_TRIES_PER_IMAGE,
-        len(image_bytes),
-    )
-    return merged
-
-
-def _collect_ocr_candidates_fallback_loose(image_bytes):
-    import pytesseract
-
-    whitelist = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    out = []
-    seen = set()
-    calls = 0
-    for _tag, proc in _iter_captcha_variants(image_bytes):
-        for psm in (7, 13):
-            if calls >= 14 or len(seen) >= 6:
-                return out
-            cfg = f"--oem 3 --psm {psm} -c tessedit_char_whitelist={whitelist}"
-            calls += 1
-            try:
-                raw = pytesseract.image_to_string(proc, config=cfg) or ""
-            except Exception:
-                continue
-            cleaned = _clean_tesseract_line(raw)
-            if len(cleaned) < 3:
-                continue
-            if cleaned not in seen:
-                seen.add(cleaned)
-                out.append(cleaned)
-    return out
-
-
-def _require_tesseract():
-    if not shutil.which("tesseract"):
-        raise RuntimeError(
-            "No se encontró el binario `tesseract` en el PATH. "
-            "Instale Tesseract OCR en el servidor "
-            "(por ejemplo: apt install tesseract-ocr)."
+    if status and status >= 500:
+        return _(
+            "La consulta del SENIAT no está disponible en este momento. "
+            "Intenta de nuevo en unos minutos."
         )
+    return fallback or _(
+        "No se pudo completar la consulta del SENIAT. Intenta nuevamente."
+    )
 
 
-def _decode_response(content):
-    for enc in ("cp1252", "latin-1", "utf-8"):
+def _base_url(env):
+    base = DEFAULT_API_BASE
+    if env is not None:
+        base = (
+            env["ir.config_parameter"]
+            .sudo()
+            .get_param(API_BASE_PARAM, DEFAULT_API_BASE)
+        )
+    return (base or DEFAULT_API_BASE).strip().rstrip("/")
+
+
+def _request(env, method, path, **kwargs):
+    url = _base_url(env) + path
+    headers = kwargs.pop("headers", None) or {}
+    headers.setdefault("User-Agent", USER_AGENT)
+    headers.setdefault("Accept", "application/json")
+    try:
+        response = requests.request(
+            method, url, headers=headers, timeout=TIMEOUT, **kwargs
+        )
+    except requests.RequestException as exc:
+        _logger.warning("SENIAT API %s %s failed: %s", method, path, exc)
+        raise SeniatApiError(
+            _("No se pudo contactar el servicio del SENIAT: %s") % (exc,),
+            code="NETWORK_ERROR",
+        ) from exc
+    if response.status_code >= 400:
+        _logger.info(
+            "SENIAT API %s %s -> HTTP %s", method, path, response.status_code
+        )
         try:
-            return content.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return content.decode("utf-8", errors="replace")
-
-
-def _table_texts(tree):
-    rows = []
-    for tbl in tree.xpath("//table"):
-        txt = " ".join(tbl.xpath(".//text()"))
-        txt = re.sub(r"\s+", " ", txt).strip()
-        rows.append(txt)
-    return rows
-
-
-def _html_plain_compact(tree):
-    return re.sub(r"\s+", " ", " ".join(tree.xpath("//text()"))).strip()
-
-
-def _regex_label_value(plain, label_pattern):
-    m = re.search(label_pattern, plain, re.I)
-    if not m:
-        return ""
-    return re.sub(r"\s+", " ", m.group(1)).strip()
-
-
-def _parse_buscarif_identity(head, third, plain):
-    registro = "ACTIVO"
-    if "REGISTRO VENCIDO" in head.upper():
-        registro = "VENCIDO"
-        head = head.replace("REGISTRO VENCIDO", "")
-        head = re.sub(r"\s+", " ", head).strip()
-
-    rif_token = rif_from_seniat_text(head, third, plain)
-    if not rif_token and head:
-        head_token = head.split(" ", 1)[0].strip()
-        head_token = re.sub(r"[^JGPVE0-9]", "", head_token, flags=re.I)
-        if re.match(r"^[JGPVE]\d{9}$", head_token, re.I):
-            rif_token = head_token.upper()
-
-    nombre_full = head
-    if rif_token:
-        nombre_full = re.sub(re.escape(rif_token), "", nombre_full, count=1, flags=re.I)
-    nombre_full = re.sub(r"^[\s_\-]+", "", nombre_full)
-
-    siglas = ""
-    match = re.search(r"\(([^)]*)\)", head)
-    if match:
-        siglas = f"({match.group(1).strip()})"
-        nombre_full = re.sub(r"\([^)]*\)", "", nombre_full, count=1)
-        nombre_full = re.sub(r"\s+", " ", nombre_full).strip()
-    return registro, rif_token, nombre_full, siglas
-
-
-def _parse_buscarif_activity_parts(parts):
-    actividad = ""
-    condicion = ""
-    retencion = ""
-    if len(parts) > 2:
-        actividad = re.sub(
-            r"Condici[oó]n",
-            "",
-            parts[1],
-            flags=re.IGNORECASE,
-        ).strip()
-        condicion = parts[2].replace("?", "ó").strip()
-    if len(parts) > 3:
-        retencion = ":".join(parts[3:]).strip()
-    return actividad, condicion, retencion
-
-
-def _fill_buscarif_missing_labels(parsed, plain):
-    if not parsed.get("seniat_tipo_contribuyente_label"):
-        value = _regex_label_value(
-            plain,
-            r"Tipo\s+de\s+Contribuyente\s*:?\s*([^.;\n|]+?)"
-            r"(?=\s+Tipo\s+de\s+Persona|\s+%|\Z)",
+            problem = response.json()
+        except ValueError:
+            problem = {}
+        if not isinstance(problem, dict):
+            problem = {}
+        code = problem.get("code")
+        raise SeniatApiError(
+            _error_message(code, response.status_code, problem.get("message")),
+            code=code,
+            status=response.status_code,
         )
-        if value:
-            parsed["seniat_tipo_contribuyente_label"] = value
-    if not parsed.get("seniat_tipo_persona_label"):
-        value = _regex_label_value(
-            plain,
-            r"Tipo\s+de\s+Persona\s*:?\s*([^.;\n|]+?)"
-            r"(?=\s+Tipo\s+de\s+Contribuyente|\s+%|\Z)",
-        )
-        if value:
-            parsed["seniat_tipo_persona_label"] = value
-    if not parsed.get("seniat_retencion_pct_label"):
-        value = _regex_label_value(
-            plain,
-            r"(?:%|\s)de\s+Retenci[oó]n\s*:?\s*([^.;\n|]+)",
-        )
-        if not value:
-            value = _regex_label_value(
-                plain,
-                r"Retenci[oó]n\s*(?:IVA)?\s*:?\s*" r"([^.;\n|]*?\d+\s*%[^.;|\n]*)",
-            )
-        if value:
-            parsed["seniat_retencion_pct_label"] = value
-    return parsed
+    return response
 
 
-def parse_buscarif_page(html_text):
-    tree = html.fromstring(html_text)
-    texts = _table_texts(tree)
-    if len(texts) < 2:
-        return {"ok": False, "reason": "unexpected_html", "tables": texts}
+def normalize_rif(rif):
+    """Return the canonical ``<letter><9 digits>`` form of a RIF.
 
-    second = texts[1]
-    low = second.lower()
-    fold = _strip_accents_lower(second)
-    if any(m in low for m in CAPTCHA_MISMATCH_MARKERS) or (
-        "no coincide" in fold and "imagen" in fold
-    ):
-        return {"ok": False, "reason": "captcha", "detail": second}
+    Accepts dashes, dots and spaces, the ``VE`` country prefix used by
+    ``base_vat`` and numbers shorter than 9 digits, which are left padded
+    with zeros as the SENIAT form itself suggests.
+    """
+    value = re.sub(r"[^A-Za-z0-9]", "", rif or "").upper()
+    if value.startswith("VE") and len(value) > 2 and value[2].isalpha():
+        value = value[2:]
+    match = RIF_RE.match(value)
+    if not match:
+        raise ValueError(_("RIF no válido: %s") % (rif,))
+    letter, digits = match.groups()
+    return letter + digits.zfill(9)
 
-    if "no existe el contribuyente" in low:
-        return {"ok": True, "contribuyente": False, "raw_head": second}
 
-    third = texts[2] if len(texts) > 2 else ""
-    parts = [p.strip() for p in third.split(":")] if third else []
-    plain = _html_plain_compact(tree)
-    registro, rif_token, nombre_full, siglas = _parse_buscarif_identity(
-        second, third, plain
+def new_captcha(env):
+    """Return ``{"token": str, "image": base64 bytes}`` for a new challenge."""
+    token_response = _request(
+        env, "GET", "/captcha/token", headers={"Accept": "text/plain"}
     )
-    actividad, condicion, retencion = _parse_buscarif_activity_parts(parts)
-    parsed = {
+    token = (token_response.text or "").strip().strip('"')
+    if not token:
+        raise SeniatApiError(
+            _("El SENIAT no entregó un código de verificación."),
+            code="CAPTCHA_TOKEN_MISSING",
+            status=token_response.status_code,
+        )
+    image_response = _request(
+        env,
+        "GET",
+        "/captcha",
+        params={"token": token},
+        headers={"Accept": "image/png"},
+    )
+    if not image_response.content:
+        raise SeniatApiError(
+            _("El SENIAT no entregó la imagen del código de verificación."),
+            code="CAPTCHA_IMAGE_MISSING",
+            status=image_response.status_code,
+        )
+    return {
+        "token": token,
+        "image": base64.b64encode(image_response.content),
+    }
+
+
+def validate_captcha(env, token, code):
+    """Validate ``code`` against ``token``.  Return True when it matches."""
+    url = _base_url(env) + "/captcha"
+    try:
+        response = requests.request(
+            "POST",
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            json={"token": token, "code": (code or "").strip().upper()},
+            timeout=TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise SeniatApiError(
+            _("No se pudo contactar el servicio del SENIAT: %s") % (exc,),
+            code="NETWORK_ERROR",
+        ) from exc
+    if response.status_code == 400:
+        return False
+    if response.status_code >= 400:
+        try:
+            problem = response.json()
+        except ValueError:
+            problem = {}
+        code = problem.get("code") if isinstance(problem, dict) else None
+        raise SeniatApiError(
+            _error_message(code, response.status_code),
+            code=code,
+            status=response.status_code,
+        )
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = response.text
+    return payload is True or str(payload).strip().strip('"').lower() == "true"
+
+
+def query_taxpayer(env, rif, captcha_token=None):
+    """Query one taxpayer.
+
+    Return the mapped dict or ``None`` when the RIF does not exist.
+    Raise :class:`SeniatApiError` for any other problem (including a
+    captcha that expired or was already consumed).
+    """
+    params = {"rif": normalize_rif(rif)}
+    if captcha_token:
+        params["captchaToken"] = captcha_token
+    try:
+        response = _request(env, "GET", "/v1/consulta-rif", params=params)
+    except SeniatApiError as exc:
+        if exc.status == 404 and exc.code == NOT_FOUND_CODE:
+            return None
+        raise
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise SeniatApiError(
+            _("La respuesta del SENIAT no se pudo interpretar."),
+            code="UNEXPECTED_PAYLOAD",
+        )
+    name = (payload.get("name") or "").strip()
+    if not payload.get("rif") or not name:
+        raise SeniatApiError(
+            _("La respuesta del SENIAT no se pudo interpretar."),
+            code="UNEXPECTED_PAYLOAD",
+        )
+    return {
+        "rif": (payload.get("rif") or "").strip(),
+        "name": name,
+        "expired": payload.get("expired") is True,
+        "personal_signatures": payload.get("personalSignatures") or [],
+        "economic_activity": (payload.get("economicActivity") or "").strip()
+        or None,
+        "condition": (payload.get("condition") or "").strip(),
+        "retention_note": (payload.get("retentionNote") or "").strip(),
+    }
+
+
+def query_rif(rif, captcha_token=None, env=None):
+    """Legacy entry point kept for ``partner_autocomplete_rif``.
+
+    The old BuscaRif scraper resolved the captcha with OCR, which the new
+    API no longer allows: the challenge has to be typed by a person, so
+    the contact wizard is the supported path.  Unattended callers get a
+    structured ``captcha_required`` answer instead of an exception.
+    """
+    if env is None or not captcha_token:
+        return {"ok": False, "reason": "captcha_required"}
+    try:
+        data = query_taxpayer(env, rif, captcha_token)
+    except SeniatApiError as exc:
+        return {"ok": False, "reason": exc.code or "seniat_error", "detail": str(exc)}
+    except ValueError as exc:
+        return {"ok": False, "reason": "invalid_rif", "detail": str(exc)}
+    if data is None:
+        return {
+            "ok": False,
+            "reason": NOT_FOUND_CODE,
+            "contribuyente": False,
+        }
+    return {
         "ok": True,
         "contribuyente": True,
-        "registro": registro,
-        "rif": rif_token,
-        "nombre": nombre_full,
-        "siglas": siglas,
-        "actividad_economica": actividad,
-        "condicion": condicion,
-        "retencion": retencion,
-        "raw_table3": third,
-    }
-    parsed = enrich_from_key_values(parsed, extract_table_key_values(tree))
-    parsed = _fill_buscarif_missing_labels(parsed, plain)
-    _logger.info(
-        "l10n_ve_vat_seniat parse etiquetas tipo_contrib=%r "
-        "tipo_persona=%r retencion_txt=%r kv_keys=%s",
-        parsed.get("seniat_tipo_contribuyente_label"),
-        parsed.get("seniat_tipo_persona_label"),
-        parsed.get("seniat_retencion_pct_label"),
-        list((parsed.get("seniat_table_kv") or {}).keys()),
-    )
-    return parsed
-
-
-def query_rif(rif, max_attempts=QUERY_RIF_MAX_CAPTCHA_ROUNDS, timeout=(15, 90)):
-    rif = (rif or "").strip().upper().replace("-", "").replace(" ", "")
-    if not rif:
-        raise ValueError("RIF vacío")
-    tess_bin = shutil.which("tesseract")
-    _logger.info(
-        "l10n_ve_vat_seniat inicio rif=%s intentos_max=%s timeout=%s tesseract=%s",
-        rif,
-        max_attempts,
-        timeout,
-        tess_bin,
-    )
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
-
-    last_detail = ""
-    codes_tried = []
-    for attempt in range(max_attempts):
-        try:
-            cap = session.get(f"{BASE}Captcha.jpg", timeout=timeout)
-        except requests.RequestException as exc:
-            _logger.warning(
-                "l10n_ve_vat_seniat intento %s GET Captcha.jpg falló: %s",
-                attempt + 1,
-                exc,
-            )
-            raise
-        _logger.info(
-            "l10n_ve_vat_seniat intento %s/%s GET Captcha.jpg "
-            "status=%s bytes=%s cookies=%s",
-            attempt + 1,
-            max_attempts,
-            cap.status_code,
-            len(cap.content or b""),
-            list(session.cookies.keys()),
-        )
-        cap.raise_for_status()
-        try:
-            ranked_codes = _ocr_ranked_codes(cap.content)
-        except Exception:
-            _logger.exception(
-                "l10n_ve_vat_seniat intento %s error en Tesseract/pytesseract",
-                attempt + 1,
-            )
-            raise
-        if not ranked_codes:
-            last_detail = "ocr_vacio"
-            codes_tried.append("")
-            _logger.warning(
-                "l10n_ve_vat_seniat intento %s OCR sin ningun candidato "
-                "(revisar imagen/tesseract)",
-                attempt + 1,
-            )
-            continue
-
-        captcha_still_wrong = False
-        for sub_i, codigo in enumerate(ranked_codes[:POST_TRIES_PER_IMAGE]):
-            codes_tried.append(codigo)
-            try:
-                post = session.post(
-                    f"{BASE}BuscaRif.jsp",
-                    data={
-                        "p_rif": rif,
-                        "p_cedula": "",
-                        "codigo": codigo,
-                        "busca": " Buscar ",
-                    },
-                    timeout=timeout,
-                )
-            except requests.RequestException as exc:
-                _logger.warning(
-                    "l10n_ve_vat_seniat intento %s POST BuscaRif.jsp falló: %s",
-                    attempt + 1,
-                    exc,
-                )
-                raise
-            _logger.info(
-                "l10n_ve_vat_seniat intento %s.%s POST BuscaRif.jsp status=%s bytes=%s "
-                "codigo_enviado=%r",
-                attempt + 1,
-                sub_i + 1,
-                post.status_code,
-                len(post.content or b""),
-                codigo,
-            )
-            post.raise_for_status()
-            html_text = _decode_response(post.content)
-            parsed = parse_buscarif_page(html_text)
-            if parsed.get("reason") == "captcha":
-                last_detail = parsed.get("detail", "")
-                captcha_still_wrong = True
-                _logger.info(
-                    "l10n_ve_vat_seniat intento %s.%s captcha rechazado "
-                    "codigo=%r tabla2=%r",
-                    attempt + 1,
-                    sub_i + 1,
-                    codigo,
-                    _snippet(last_detail),
-                )
-                continue
-            if not parsed.get("ok"):
-                _logger.warning(
-                    "l10n_ve_vat_seniat intento %s.%s parse no ok "
-                    "reason=%s tables=%s html_snippet=%r",
-                    attempt + 1,
-                    sub_i + 1,
-                    parsed.get("reason"),
-                    parsed.get("tables"),
-                    _snippet(html_text),
-                )
-                return parsed
-            _logger.info(
-                "l10n_ve_vat_seniat intento %s.%s consulta parseada ok "
-                "contribuyente=%s",
-                attempt + 1,
-                sub_i + 1,
-                parsed.get("contribuyente"),
-            )
-            return parsed
-
-        if captcha_still_wrong:
-            continue
-
-    _logger.warning(
-        "l10n_ve_vat_seniat agotados los intentos rif=%s último_detalle=%r "
-        "códigos_intentados=%s",
-        rif,
-        _snippet(last_detail),
-        codes_tried,
-    )
-    return {
-        "ok": False,
-        "reason": "captcha_exhausted",
-        "detail": last_detail,
-        "attempts": max_attempts,
-        "codes_tried": codes_tried,
+        "rif": data["rif"],
+        "nombre": data["name"],
+        "condicion": data["condition"],
+        "retencion": data["retention_note"],
+        "seniat_tipo_contribuyente_label": data["condition"],
+        "seniat_retencion_pct_label": data["retention_note"],
     }

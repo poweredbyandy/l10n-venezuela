@@ -10,7 +10,6 @@
     "depends": [
         "point_of_sale",
         "l10n_ve_seniat",
-        "l10n_ve_stock",
         "l10n_ve_exchange_rates",
         "l10n_ve_web_version",
     ],
