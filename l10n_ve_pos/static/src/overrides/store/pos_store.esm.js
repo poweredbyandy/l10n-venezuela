@@ -41,17 +41,6 @@ patch(PosStore.prototype, {
         }
         return await super.pay(...arguments);
     },
-    selectOrderLine(order, line) {
-        super.selectOrderLine(...arguments);
-        if (!isVenezuelaCompany(this)) {
-            return;
-        }
-        if (line?.product_id?.l10n_ve_pos_allow_price_change) {
-            this.numpadMode = "price";
-        } else {
-            this.numpadMode = "quantity";
-        }
-    },
     createNewOrder(data = {}) {
         const order = super.createNewOrder(data);
         if (!isVenezuelaCompany(this)) {

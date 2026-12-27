@@ -19,13 +19,10 @@ patch(ProductScreen.prototype, {
         if (!isVenezuelaCompany(this.pos)) {
             return buttons;
         }
-        const priceOnly = selectedLineAllowsPriceChange(this.pos);
+        const allowPriceChange = selectedLineAllowsPriceChange(this.pos);
         return buttons.map((button) => {
             if (button.value === "price") {
-                return {...button, disabled: !priceOnly};
-            }
-            if (priceOnly && ["quantity", "discount"].includes(button.value)) {
-                return {...button, disabled: true};
+                return {...button, disabled: !allowPriceChange};
             }
             return button;
         });
@@ -34,11 +31,7 @@ patch(ProductScreen.prototype, {
         if (!isVenezuelaCompany(this.pos)) {
             return super.onNumpadClick(...arguments);
         }
-        const priceOnly = selectedLineAllowsPriceChange(this.pos);
-        if (buttonValue === "price" && !priceOnly) {
-            return;
-        }
-        if (priceOnly && ["quantity", "discount"].includes(buttonValue)) {
+        if (buttonValue === "price" && !selectedLineAllowsPriceChange(this.pos)) {
             return;
         }
         return super.onNumpadClick(...arguments);

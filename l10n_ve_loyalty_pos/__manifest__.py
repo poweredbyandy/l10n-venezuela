@@ -4,7 +4,7 @@
     "summary": "Aplica programas loyalty del POS como descuentos globales SENIAT",
     "website": "https://github.com/OCA/l10n-venezuela",
     "countries": ["ve"],
-    "version": "18.0.1.3.10",
+    "version": "18.0.1.3.11",
     "author": "andyengit, Odoo Community Association (OCA)",
     "maintainers": ["andyengit"],
     "category": "Sales/Point of Sale",
@@ -12,6 +12,7 @@
         "l10n_ve_loyalty",
         "pos_loyalty",
         "l10n_ve_pos",
+        "l10n_ve_pos_price_only",
         "l10n_ve_fiscal_serial",
     ],
     "data": [
