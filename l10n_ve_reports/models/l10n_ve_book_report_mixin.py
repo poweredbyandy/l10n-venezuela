@@ -360,25 +360,20 @@ class L10nVeBookReportMixin(models.AbstractModel):
         return False
 
     def _l10n_ve_move_outside_book_period(self, move, options):
-        if not move.date:
+        """Invoice rows belong to the period of the invoice emission date."""
+        if not move.invoice_date:
             return True
         date_from, date_to = self._l10n_ve_book_date_bounds(options)
-        return self._l10n_ve_date_outside_book_period(move.date, date_from, date_to)
+        return self._l10n_ve_date_outside_book_period(
+            move.invoice_date, date_from, date_to
+        )
 
     def _l10n_ve_skip_retention_line(self, retention, options, book_type):
+        """Retention rows belong to the voucher emission date, not accounting date."""
         date_from, date_to = self._l10n_ve_book_date_bounds(options)
-        if retention.date_accounting and self._l10n_ve_date_outside_book_period(
-            retention.date_accounting, date_from, date_to
-        ):
-            return True
-        if book_type == "purchase" and (
-            not retention.date
-            or self._l10n_ve_date_outside_book_period(
-                retention.date, date_from, date_to
-            )
-        ):
-            return True
-        return False
+        return not retention.date or self._l10n_ve_date_outside_book_period(
+            retention.date, date_from, date_to
+        )
 
     def _l10n_ve_book_company_ids(self, options):
         multi_company = options.get("multi_company", [])
@@ -396,11 +391,10 @@ class L10nVeBookReportMixin(models.AbstractModel):
         date_from, date_to = self._l10n_ve_book_date_bounds(options)
         if not date_from or not date_to:
             return moves
-        field_date = "date" if book_type == "purchase" else "date_accounting"
         retentions = self.env["account.retention"].search(
             [
-                (field_date, ">=", date_from),
-                (field_date, "<=", date_to),
+                ("date", ">=", date_from),
+                ("date", "<=", date_to),
                 ("type", "in", move_types),
                 ("type_retention", "=", "iva"),
                 ("state", "=", "emitted"),

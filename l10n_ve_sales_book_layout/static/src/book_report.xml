@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<templates>
+    <t
+        t-name="l10n_ve_sales_book_layout.BookReport"
+        t-inherit="l10n_ve_reports.BookReport"
+        t-inherit-mode="extension"
+    >
+        <xpath
+            expr="//div[hasclass('o_l10n_ve_book_summary')]//thead/tr/th[last()]"
+            position="after"
+        >
+            <th
+                t-if="controller.options.sales_book_layout and summaryLines[0].l10n_ve_summary_values.retention_label"
+                class="text-end"
+                t-out="summaryLines[0].l10n_ve_summary_values.retention_label"
+            />
+        </xpath>
+        <xpath
+            expr="//div[hasclass('o_l10n_ve_book_summary')]//tbody/tr/td[last()]"
+            position="after"
+        >
+            <td
+                t-if="controller.options.sales_book_layout and summaryLine.l10n_ve_summary_values.retention_label"
+                class="text-end text-nowrap"
+                t-out="summaryLine.l10n_ve_summary_values.retention"
+            />
+        </xpath>
+    </t>
+</templates>

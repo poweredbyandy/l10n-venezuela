@@ -373,9 +373,9 @@ class PurchaseBookReportCustomHandler(models.AbstractModel):
         ]
 
         if date_from:
-            domain.append(("date", ">=", date_from))
+            domain.append(("invoice_date", ">=", date_from))
         if date_to:
-            domain.append(("date", "<=", date_to))
+            domain.append(("invoice_date", "<=", date_to))
 
         multi_company = options.get("multi_company", [])
         if multi_company:

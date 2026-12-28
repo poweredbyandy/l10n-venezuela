@@ -24,14 +24,6 @@
             background-color: #e9ecef !important;
         }
 
-        td:first-child {
-            padding-left: calc((100% - min(50vw, 600px)) / 2) !important;
-        }
-
-        td:last-child {
-            padding-right: calc((100% - min(50vw, 600px)) / 2) !important;
-        }
-
         .line_name {
             font-weight: bold;
             text-transform: uppercase;
@@ -44,14 +36,6 @@
         td {
             background-color: #f8f9fa !important;
         }
-
-        td:first-child {
-            padding-left: calc((100% - min(50vw, 600px)) / 2) !important;
-        }
-
-        td:last-child {
-            padding-right: calc((100% - min(50vw, 600px)) / 2) !important;
-        }
     }
 
     .resume.total {
@@ -62,14 +46,6 @@
 
         td {
             background-color: #e9ecef !important;
-        }
-
-        td:first-child {
-            padding-left: calc((100% - min(50vw, 600px)) / 2) !important;
-        }
-
-        td:last-child {
-            padding-right: calc((100% - min(50vw, 600px)) / 2) !important;
         }
     }
 }
